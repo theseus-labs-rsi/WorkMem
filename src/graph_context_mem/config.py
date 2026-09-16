@@ -1,0 +1,31 @@
+"""Runtime configuration loaded without persisting credentials."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+from pathlib import Path
+
+from .embeddings import EmbeddingConfig
+from .loader import DEFAULT_SECONDARY_ROOT, GraphPaths
+
+
+@dataclass(frozen=True, slots=True)
+class GraphContextSettings:
+    paths: GraphPaths
+    index_path: Path
+    embedding: EmbeddingConfig
+
+    @classmethod
+    def from_env(cls) -> "GraphContextSettings":
+        root = Path(os.environ.get("GRAPH_CONTEXT_ROOT", str(DEFAULT_SECONDARY_ROOT)))
+        run_id = os.environ.get("GRAPH_CONTEXT_RUN_ID") or None
+        index_path = Path(
+            os.environ.get("GRAPH_CONTEXT_INDEX", str(Path.cwd() / "indexes" / "context-index.json.gz"))
+        )
+        return cls(
+            paths=GraphPaths.resolve(root, run_id),
+            index_path=index_path,
+            embedding=EmbeddingConfig.from_env(),
+        )
+
