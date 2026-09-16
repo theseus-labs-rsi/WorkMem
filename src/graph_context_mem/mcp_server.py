@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+from threading import Lock
 from typing import Any
+from uuid import uuid4
 
 from mcp.server import MCPServer
 
@@ -14,6 +19,57 @@ from .index import GraphIndex, node_search_text
 from .loader import load_graph
 from .models import GraphData
 from .retrieval import HybridRetriever, SearchRequest
+
+
+class TraceWriter:
+    def __init__(self, directory: Path | None, turn_id: str | None = None) -> None:
+        self.directory = directory
+        self.turn_id = turn_id
+        self._sequence = 0
+        self._lock = Lock()
+
+    def call(self, tool: str, arguments: dict[str, Any], operation: Any) -> dict[str, Any]:
+        started_at = datetime.now(UTC).isoformat()
+        try:
+            output = operation()
+        except Exception as error:
+            self._write(tool, arguments, None, "failed", started_at, str(error))
+            raise
+        self._write(tool, arguments, output, "completed", started_at, None)
+        return output
+
+    def _write(
+        self,
+        tool: str,
+        arguments: dict[str, Any],
+        output: dict[str, Any] | None,
+        state: str,
+        started_at: str,
+        error: str | None,
+    ) -> None:
+        if self.directory is None:
+            return
+        with self._lock:
+            self._sequence += 1
+            sequence = self._sequence
+        self.directory.mkdir(parents=True, exist_ok=True)
+        trace_id = str(uuid4())
+        payload = {
+            "id": trace_id,
+            "turn_id": self.turn_id,
+            "sequence": sequence,
+            "tool": tool,
+            "input": arguments,
+            "output": output,
+            "state": state,
+            "error": error,
+            "started_at": started_at,
+            "finished_at": datetime.now(UTC).isoformat(),
+        }
+        destination = self.directory / f"{sequence:04d}-{tool}-{trace_id}.json"
+        temporary = destination.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", "utf-8")
+        os.replace(temporary, destination)
 
 
 class GraphContextService:
@@ -125,7 +181,13 @@ class GraphContextService:
         }
 
 
-def create_server(service: GraphContextService) -> MCPServer:
+def create_server(
+    service: GraphContextService,
+    *,
+    trace_dir: Path | None = None,
+    turn_id: str | None = None,
+) -> MCPServer:
+    trace_writer = TraceWriter(trace_dir, turn_id)
     server = MCPServer(
         name="graph-context-mem",
         title="GraphContextMem",
@@ -147,16 +209,21 @@ def create_server(service: GraphContextService) -> MCPServer:
         relation_types: list[str] | None = None,
         max_chars: int = 6_000,
     ) -> dict[str, Any]:
-        return service.search_context(
-            query=query,
-            top_k=top_k,
-            start_date=start_date,
-            end_date=end_date,
-            node_types=node_types,
-            expand_hops=expand_hops,
-            max_neighbors=max_neighbors,
-            relation_types=relation_types,
-            max_chars=max_chars,
+        arguments = {
+            "query": query,
+            "top_k": top_k,
+            "start_date": start_date,
+            "end_date": end_date,
+            "node_types": node_types,
+            "expand_hops": expand_hops,
+            "max_neighbors": max_neighbors,
+            "relation_types": relation_types,
+            "max_chars": max_chars,
+        }
+        return trace_writer.call(
+            "search_context",
+            arguments,
+            lambda: service.search_context(**arguments),
         )
 
     @server.tool(
@@ -168,10 +235,15 @@ def create_server(service: GraphContextService) -> MCPServer:
         max_members: int = 20,
         include_snippets: bool = True,
     ) -> dict[str, Any]:
-        return service.expand_channel(
-            channel_id=channel_id,
-            max_members=max_members,
-            include_snippets=include_snippets,
+        arguments = {
+            "channel_id": channel_id,
+            "max_members": max_members,
+            "include_snippets": include_snippets,
+        }
+        return trace_writer.call(
+            "expand_channel",
+            arguments,
+            lambda: service.expand_channel(**arguments),
         )
 
     @server.tool(
@@ -179,16 +251,26 @@ def create_server(service: GraphContextService) -> MCPServer:
         structured_output=True,
     )
     def read_evidence(node_id: str, offset: int = 0, max_chars: int = 8_000) -> dict[str, Any]:
-        return service.read_evidence(node_id=node_id, offset=offset, max_chars=max_chars)
+        arguments = {"node_id": node_id, "offset": offset, "max_chars": max_chars}
+        return trace_writer.call(
+            "read_evidence",
+            arguments,
+            lambda: service.read_evidence(**arguments),
+        )
 
     return server
 
 
 def main() -> None:
     settings = GraphContextSettings.from_env()
-    create_server(GraphContextService.from_settings(settings)).run("stdio")
+    trace_dir_value = os.environ.get("GRAPH_CONTEXT_TRACE_DIR")
+    trace_dir = Path(trace_dir_value).resolve() if trace_dir_value else None
+    create_server(
+        GraphContextService.from_settings(settings),
+        trace_dir=trace_dir,
+        turn_id=os.environ.get("GRAPH_CONTEXT_TURN_ID"),
+    ).run("stdio")
 
 
 if __name__ == "__main__":
     main()
-
