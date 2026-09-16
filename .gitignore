@@ -12,3 +12,4 @@ reports/
 .cache/
 .claude/
 .claude.json
+workspaces/
