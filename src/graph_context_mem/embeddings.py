@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import math
 import os
+import threading
 import time
 from typing import Callable, Protocol, Sequence
 
@@ -29,7 +31,7 @@ class EmbeddingConfig:
     model: str = DEFAULT_EMBEDDING_MODEL
     timeout_seconds: float = 60.0
     max_retries: int = 3
-    batch_size: int = 64
+    max_workers: int = 8
     requests_per_minute: int = DEFAULT_EMBEDDING_RPM
     tokens_per_minute: int = DEFAULT_EMBEDDING_TPM
 
@@ -63,6 +65,7 @@ class SlidingWindowRateLimiter:
         self._clock = clock
         self._sleeper = sleeper
         self._events: deque[tuple[float, int]] = deque()
+        self._lock = threading.Lock()
 
     def _purge(self, now: float) -> None:
         while self._events and now - self._events[0][0] >= 60.0:
@@ -72,17 +75,18 @@ class SlidingWindowRateLimiter:
         tokens = max(1, estimated_tokens)
         if tokens > self.tokens_per_minute:
             raise ValueError("A single embedding batch exceeds the configured TPM limit")
-        while True:
-            now = self._clock()
-            self._purge(now)
-            token_total = sum(event_tokens for _, event_tokens in self._events)
-            request_full = len(self._events) >= self.requests_per_minute
-            token_full = token_total + tokens > self.tokens_per_minute
-            if not request_full and not token_full:
-                self._events.append((now, tokens))
-                return
-            wait_seconds = max(0.0, 60.0 - (now - self._events[0][0]))
-            self._sleeper(wait_seconds)
+        with self._lock:
+            while True:
+                now = self._clock()
+                self._purge(now)
+                token_total = sum(event_tokens for _, event_tokens in self._events)
+                request_full = len(self._events) >= self.requests_per_minute
+                token_full = token_total + tokens > self.tokens_per_minute
+                if not request_full and not token_full:
+                    self._events.append((now, tokens))
+                    return
+                wait_seconds = max(0.0, 60.0 - (now - self._events[0][0]))
+                self._sleeper(wait_seconds)
 
 
 def _estimate_tokens(texts: Sequence[str]) -> int:
@@ -123,12 +127,16 @@ class OpenAICompatibleEmbeddingProvider:
     def close(self) -> None:
         self._client.close()
 
-    def _post_batch(self, texts: Sequence[str]) -> list[list[float]]:
-        self._limiter.acquire(_estimate_tokens(texts))
-        payload = {"model": self.config.model, "input": list(texts), "encoding_format": "float"}
+    def _post_text(self, text: str) -> list[float]:
+        self._limiter.acquire(_estimate_tokens([text]))
+        payload = {
+            "model": self.config.model,
+            "input": [{"type": "text", "text": text}],
+            "encoding_format": "float",
+        }
         response: httpx.Response | None = None
         for attempt in range(self.config.max_retries + 1):
-            response = self._client.post("embeddings", json=payload)
+            response = self._client.post("embeddings/multimodal", json=payload)
             if response.status_code < 400:
                 break
             retryable = response.status_code == 429 or response.status_code >= 500
@@ -141,22 +149,23 @@ class OpenAICompatibleEmbeddingProvider:
         assert response is not None
         body = response.json()
         data = body.get("data") if isinstance(body, dict) else None
-        if not isinstance(data, list) or len(data) != len(texts):
-            raise ValueError("Embedding response length does not match input length")
-        ordered = sorted(data, key=lambda item: int(item.get("index", -1)))
-        vectors = [_normalize(item.get("embedding") or []) for item in ordered]
-        if not vectors or any(not vector for vector in vectors):
+        if not isinstance(data, dict):
+            raise ValueError("Multimodal embedding response is missing the data object")
+        vector = _normalize(data.get("embedding") or [])
+        if not vector:
             raise ValueError("Embedding response contains an empty vector")
-        dimensions = {len(vector) for vector in vectors}
-        if len(dimensions) != 1:
-            raise ValueError("Embedding response contains inconsistent vector dimensions")
-        return vectors
+        return vector
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
             return []
         clean = [str(text) for text in texts]
-        result: list[list[float]] = []
-        for offset in range(0, len(clean), self.config.batch_size):
-            result.extend(self._post_batch(clean[offset : offset + self.config.batch_size]))
+        if self.config.max_workers <= 1 or len(clean) == 1:
+            result = [self._post_text(text) for text in clean]
+        else:
+            with ThreadPoolExecutor(max_workers=min(self.config.max_workers, len(clean))) as executor:
+                result = list(executor.map(self._post_text, clean))
+        dimensions = {len(vector) for vector in result}
+        if len(dimensions) != 1:
+            raise ValueError("Embedding response contains inconsistent vector dimensions")
         return result

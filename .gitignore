@@ -9,3 +9,6 @@ __pycache__/
 indexes/
 reports/
 *.log
+.cache/
+.claude/
+.claude.json

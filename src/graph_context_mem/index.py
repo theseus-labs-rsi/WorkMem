@@ -61,7 +61,7 @@ def _iter_strings(value: Any) -> Iterable[str]:
             yield from _iter_strings(child)
 
 
-def node_search_text(node: GraphNode, max_chars: int = 100_000) -> str:
+def node_search_text(node: GraphNode, max_chars: int = 6_000) -> str:
     parts = [node.node_id, node.node_type, node.graph_date or "", node.source_id or ""]
     parts.extend(_iter_strings(node.ref))
     parts.extend(_iter_strings(node.collab_info))
