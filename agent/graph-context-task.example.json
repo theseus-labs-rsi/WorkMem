@@ -1,0 +1,31 @@
+{
+  "description": "使用 GraphContextMem MCP 回答需要历史工作上下文的问题",
+  "tasks": [
+    {
+      "id": "graph-context-answer",
+      "name": "GraphContextMem Agent 回答测试",
+      "prompt": "请使用 graph-context-mem MCP 的 search_context 检索与集合地图相关的历史工作。必要时调用 expand_channel 和 read_evidence。请基于返回的 G1 证据回答，并在结论后列出使用的 node_id 和关系路径。",
+      "cwd": "/example/baseline/GraphContextMem",
+      "timeout": 300,
+      "customProvider": {
+        "apiKeyEnv": "ARK_API_KEY",
+        "baseUrl": "https://provider.invalid/api/compatible",
+        "modelName": "example-model"
+      },
+      "mcpServers": {
+        "graph-context-mem": {
+          "command": "/example/baseline/GraphContextMem/.venv/bin/python",
+          "args": ["-m", "graph_context_mem.mcp_server"],
+          "env": {
+            "GRAPH_CONTEXT_ROOT": "/example/benchmark/SECONDARY",
+            "GRAPH_CONTEXT_RUN_ID": "example-run",
+            "GRAPH_CONTEXT_INDEX": "/example/baseline/GraphContextMem/indexes/context-index.json.gz",
+            "ARK_OPENAI_BASE_URL": "https://provider.invalid/api/v3",
+            "ARK_EMBEDDING_MODEL": "example-model",
+            "ARK_API_KEY": "${ARK_API_KEY}"
+          }
+        }
+      }
+    }
+  ]
+}
