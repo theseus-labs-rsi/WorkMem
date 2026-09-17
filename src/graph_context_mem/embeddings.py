@@ -44,6 +44,13 @@ class EmbeddingConfig:
             api_key=api_key,
             base_url=os.environ.get("ARK_OPENAI_BASE_URL", DEFAULT_EMBEDDING_BASE_URL).rstrip("/"),
             model=os.environ.get("ARK_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+            max_workers=int(os.environ.get("ARK_EMBEDDING_WORKERS", "8")),
+            requests_per_minute=int(
+                os.environ.get("ARK_EMBEDDING_RPM", str(DEFAULT_EMBEDDING_RPM))
+            ),
+            tokens_per_minute=int(
+                os.environ.get("ARK_EMBEDDING_TPM", str(DEFAULT_EMBEDDING_TPM))
+            ),
         )
 
 
@@ -90,7 +97,13 @@ class SlidingWindowRateLimiter:
 
 
 def _estimate_tokens(texts: Sequence[str]) -> int:
-    return max(1, sum(max(1, math.ceil(len(text) / 4)) for text in texts))
+    total = 0
+    for text in texts:
+        non_ascii = sum(not character.isascii() for character in text)
+        ascii_count = len(text) - non_ascii
+        ascii_divisor = 2 if non_ascii else 4
+        total += max(1, non_ascii + math.ceil(ascii_count / ascii_divisor))
+    return max(1, total)
 
 
 def _normalize(vector: Sequence[float]) -> list[float]:
@@ -128,7 +141,7 @@ class OpenAICompatibleEmbeddingProvider:
         self._client.close()
 
     def _post_text(self, text: str) -> list[float]:
-        self._limiter.acquire(_estimate_tokens([text]))
+        estimated_tokens = _estimate_tokens([text])
         payload = {
             "model": self.config.model,
             "input": [{"type": "text", "text": text}],
@@ -136,6 +149,7 @@ class OpenAICompatibleEmbeddingProvider:
         }
         response: httpx.Response | None = None
         for attempt in range(self.config.max_retries + 1):
+            self._limiter.acquire(estimated_tokens)
             response = self._client.post("embeddings/multimodal", json=payload)
             if response.status_code < 400:
                 break
@@ -143,7 +157,12 @@ class OpenAICompatibleEmbeddingProvider:
             if not retryable or attempt >= self.config.max_retries:
                 raise RuntimeError(f"Embedding request failed with HTTP {response.status_code}")
             retry_after = response.headers.get("retry-after")
-            delay = float(retry_after) if retry_after else min(2.0**attempt, 30.0)
+            if retry_after:
+                delay = float(retry_after)
+            elif response.status_code == 429:
+                delay = 60.0
+            else:
+                delay = min(2.0**attempt, 30.0)
             self._sleeper(delay)
 
         assert response is not None
