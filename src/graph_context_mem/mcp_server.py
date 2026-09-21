@@ -84,6 +84,7 @@ def _serialize_node(
     *,
     include_snippet: bool,
     include_raw: bool = False,
+    prefer_raw_text: bool = False,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "node_id": node.node_id,
@@ -94,7 +95,7 @@ def _serialize_node(
         "ref_keys": sorted(node.ref.keys()),
     }
     if include_snippet:
-        raw_text = node.raw.get("text")
+        raw_text = node.raw.get("text") if prefer_raw_text else None
         snippet_source = (
             raw_text
             if isinstance(raw_text, str) and raw_text.strip()
@@ -180,7 +181,12 @@ class GraphContextService:
                 missing_node_ids.append(node_id)
                 continue
             nodes.append(
-                _serialize_node(node, include_snippet=True, include_raw=include_raw)
+                _serialize_node(
+                    node,
+                    include_snippet=True,
+                    include_raw=include_raw,
+                    prefer_raw_text=True,
+                )
             )
         return {
             "channel_id": channel.node_id,
