@@ -94,7 +94,13 @@ def _serialize_node(
         "ref_keys": sorted(node.ref.keys()),
     }
     if include_snippet:
-        payload["snippet"] = node_search_text(node, max_chars=800)[:600]
+        raw_text = node.raw.get("text")
+        snippet_source = (
+            raw_text
+            if isinstance(raw_text, str) and raw_text.strip()
+            else node_search_text(node, max_chars=800)
+        )
+        payload["snippet"] = snippet_source[:600]
     if include_raw:
         payload["raw"] = node.raw
     return payload
