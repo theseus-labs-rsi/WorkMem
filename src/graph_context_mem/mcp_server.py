@@ -109,7 +109,7 @@ class GraphContextService:
         self.package_builder = ContextPackageBuilder(graph)
 
     @classmethod
-    def from_settings(cls, settings: GraphContextSettings) -> "GraphContextService":
+    def from_settings(cls, settings: GraphContextSettings) -> GraphContextService:
         if not settings.index_path.is_file():
             raise FileNotFoundError(
                 f"Index not found at {settings.index_path}; run `graph-context index` before starting MCP"
