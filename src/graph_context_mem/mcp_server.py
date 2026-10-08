@@ -221,6 +221,9 @@ class GraphContextService:
         index = GraphIndex.load(settings.index_path)
         provider = embedding_provider or OpenAICompatibleEmbeddingProvider(settings.embedding)
         catalog, derived_index = cls.load_derived(settings, graph)
+        from .feedback import merge_feedback_graph
+        graph = merge_feedback_graph(graph, getattr(settings, 'feedback_root', None),
+            getattr(settings, 'data_source_id', None), end_date=settings.reference_time)
         return cls(graph=graph, index=index, embedding_provider=provider, catalog=catalog,
                    derived_index=derived_index, reference_time=settings.reference_time)
 

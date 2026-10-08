@@ -95,12 +95,13 @@ def _entry_affected(entry, projects, nodes, structural, old_projects):
 class ConstructionPipeline:
     def __init__(self, *, graph, graph_fingerprint, store, planner, replay_builder,
                  evolution_builder, memory_builders:Sequence, reconciler, embedding_provider,
-                 workers=1):
+                 workers=1, feedback_root=None, data_source_id=None):
         if workers<1: raise ValueError('workers must be positive')
         self.graph=graph; self.graph_fingerprint=graph_fingerprint; self.store=store
         self.planner=planner; self.replay_builder=replay_builder; self.evolution_builder=evolution_builder
         self.memory_builders=tuple(memory_builders); self.reconciler=reconciler
         self.embedding_provider=embedding_provider; self.workers=workers
+        self.feedback_root=feedback_root; self.data_source_id=data_source_id
 
     def status(self):
         current=self.store.load_current_manifest()
@@ -143,7 +144,11 @@ class ConstructionPipeline:
         descriptor=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
             fcntl.flock(descriptor,fcntl.LOCK_EX)
-            return self._run(start_date,end_date,force=force)
+            from .feedback import merge_feedback_graph
+            base_graph=self.graph
+            self.graph=merge_feedback_graph(base_graph,self.feedback_root,self.data_source_id,end_date=end_date)
+            try: return self._run(start_date,end_date,force=force)
+            finally: self.graph=base_graph
         finally:
             fcntl.flock(descriptor,fcntl.LOCK_UN); os.close(descriptor)
 
@@ -156,7 +161,8 @@ class ConstructionPipeline:
         fingerprints={w.window_id:_digest([asdict(slices[w.window_id]),signatures['replay'],asdict(self.planner.config)]) for w in windows}
         node_fingerprints={n:_digest(asdict(node)) for n,node in self.graph.nodes.items()}
         topology_fingerprints={w.window_id:_digest([asdict(e) for e in slices[w.window_id].edges]+[asdict(c) for c in slices[w.window_id].channels]) for w in windows}
-        identity=_digest([start_date,end_date,fingerprints,signatures])
+        overlay_fingerprint=_digest([self.data_source_id, {n:value for n,value in node_fingerprints.items() if self.graph.nodes[n].node_type=='agent_evidence'}])
+        identity=_digest([start_date,end_date,fingerprints,signatures,overlay_fingerprint])
         parent=self.store.load_current_manifest()
         old_signatures=parent.provenance.get('signatures',{}) if parent else {}
         evolution_changed=bool(parent and (old_signatures.get('evolution')!=signatures['evolution'] or old_signatures.get('prompts',[None,None])[1]!=EVOLUTION_SYSTEM))
@@ -315,6 +321,7 @@ class ConstructionPipeline:
             files['memory_candidate_history']='memory/candidate_history.jsonl'
             files.update(project_history='project_history.jsonl',decision_history='decision_history.jsonl')
             manifest=BuildManifest.complete(build_id=build_id,run_id=self.store.run_id,graph_fingerprint=self.graph_fingerprint,start_date=start_date,end_date=end_date,parent_build_id=parent.build_id if parent else None,files=files,counts={'windows':len(windows),'changed_windows':len(changed),'replay_entries':len(history),'projects':len(state.projects),'memory_candidates':len(candidates),'memory_versions':len(memory.versions)},provenance={'construction_fingerprint':identity,'window_fingerprints':fingerprints,'node_fingerprints':node_fingerprints,'topology_fingerprints':topology_fingerprints,'windowing_config':asdict(self.planner.config),'signatures':signatures})
+            manifest=replace(manifest,provenance={**manifest.provenance,'selected_graph_fingerprint':self.graph_fingerprint,'overlay_fingerprint':overlay_fingerprint,'merged_graph_fingerprint':_digest([self.graph_fingerprint,overlay_fingerprint]),'data_source_id':self.data_source_id})
             self._progress(build_id,STAGES[5])
             reused=None
             if parent and not force and parent.provenance.get('signatures',{}).get('embedding')==signatures['embedding']:

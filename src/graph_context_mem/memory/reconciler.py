@@ -39,13 +39,17 @@ def _validate(c):
         raise ValueError('complete experience required')
 
 def globally_eligible(candidate, related):
+    # Agent turns are new observations, not independent authorities. Repeating
+    # a claim (or quoting prior tool traces) cannot create grounded support.
+    independent_ids=lambda row: {n for n in row.evidence_node_ids if not n.startswith('agent-')}
+    if not independent_ids(candidate): return False
     if candidate.kind==MemoryKind.PREFERENCE and not any(getattr(candidate.scope,k) for k in MemoryScope.__dataclass_fields__):
         return False
     if candidate.explicit and candidate.kind in {MemoryKind.PREFERENCE,MemoryKind.FACT,MemoryKind.PROCEDURE}: return True
     if candidate.outcome_verified: return True
     items=(candidate,*related)
     return any(set(a.source_window_ids)!=set(b.source_window_ids) and
-        set(a.evidence_node_ids)-set(b.evidence_node_ids) and set(b.evidence_node_ids)-set(a.evidence_node_ids)
+        independent_ids(a)-independent_ids(b) and independent_ids(b)-independent_ids(a)
         for i,a in enumerate(items) for b in items[i+1:])
 
 def current_view(versions):

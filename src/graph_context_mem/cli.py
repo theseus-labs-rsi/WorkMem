@@ -150,6 +150,14 @@ def build_parser() -> argparse.ArgumentParser:
     query.add_argument('--memory-kinds', help='Comma-separated Memory kinds')
 
     subparsers.add_parser("serve", help="Run the stdio MCP Server")
+    ingest = subparsers.add_parser('ingest-agent-run', help='Snapshot a completed Agent turn without model initialization')
+    for name in ('data-source-id', 'session-id', 'turn-id', 'workspace', 'feedback-root'):
+        ingest.add_argument('--'+name, required=True)
+    ingest.add_argument('--question', default='')
+    ingest.add_argument('--answer', default='')
+    ingest.add_argument('--completed-at')
+    ingest.add_argument('--trace-dir')
+    ingest.add_argument('--metadata', help='JSON turn metadata containing question and answer')
     construct=subparsers.add_parser('construct',help='Build derived Replay and Memory artifacts')
     construct.add_argument('--start-date',required=True)
     construct.add_argument('--end-date',required=True)
@@ -161,6 +169,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProvider | None = None, construction_pipeline=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == 'ingest-agent-run':
+        from .feedback import ingest_agent_run
+        metadata = json.loads(Path(args.metadata).read_text()) if args.metadata else {}
+        event = ingest_agent_run(data_source_id=args.data_source_id, session_id=args.session_id,
+            turn_id=args.turn_id, question=metadata.get('question', args.question), answer=metadata.get('answer', args.answer),
+            workspace=args.workspace, feedback_root=args.feedback_root, completed_at=metadata.get('completed_at', args.completed_at),
+            trace_dir=args.trace_dir, task_metadata=metadata.get('task_metadata', {}))
+        _emit({'status': 'ingested', 'event_id': event.event_id}); return 0
     if args.command=='status':
         from .artifact_store import DerivedArtifactStore
         from .loader import GraphPaths, DEFAULT_SECONDARY_ROOT
@@ -201,7 +217,8 @@ def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProv
             store=DerivedArtifactStore(settings.derived_root or Path.cwd()/'derived',settings.paths.run_id),planner=WindowPlanner(),
             replay_builder=ReplayBuilder(generator),evolution_builder=EvolutionBuilder(generator),
             memory_builders=tuple(c(generator) for c in (FactMemoryBuilder,ProcedureMemoryBuilder,PreferenceMemoryBuilder,ExperienceMemoryBuilder)),
-            reconciler=MemoryReconciler(provider,generator),embedding_provider=provider,workers=args.workers)
+            reconciler=MemoryReconciler(provider,generator),embedding_provider=provider,workers=args.workers,
+            feedback_root=settings.feedback_root,data_source_id=settings.data_source_id)
         _emit(asdict(pipeline.run(args.start_date,args.end_date,force=args.force))); return 0
     if args.command == "index":
         return _index(settings, provider, force=args.force)
