@@ -72,6 +72,15 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
         entry={'item_id':match.item_id,'lane':match.lane,'evidence_node_ids':list(match.evidence_node_ids),
             'scope_uncertain':match.scope_uncertain,
             'handle':{'tool':'get_evolution_object','object_id':match.version_id,'reference_time':reference_time}}
+        if 'available_from' in match.item:
+            entry['available_from'] = match.item['available_from']
+        windows = match.item.get('source_window_ids', match.item.get('window_ids',
+            [match.item['window_id']] if match.item.get('window_id') else []))
+        if windows:
+            entry['source_window_ids'] = list(windows[:4])
+            if len(windows) > 4:
+                entry['source_window_count'] = len(windows)
+                entry['source_window_omitted_count'] = len(windows) - 4
         if key=='replay':
             entry['handle']={'tool':'get_replay_entry','entry_id':match.version_id,'reference_time':reference_time}
         text=next((match.item[k] for k in ('statement','narrative','summary','current_state','title') if isinstance(match.item.get(k),str)),'')

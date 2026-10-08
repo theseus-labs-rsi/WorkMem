@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
+from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -15,10 +16,15 @@ from mcp.server import MCPServer
 from .config import GraphContextSettings
 from .context_package import ContextPackageBuilder
 from .embeddings import EmbeddingProvider, OpenAICompatibleEmbeddingProvider
-from .index import GraphIndex, node_search_text
+from .index import GraphIndex, graph_fingerprint, node_search_text
 from .loader import load_graph
 from .models import Channel, GraphData, GraphNode
 from .retrieval import HybridRetriever, SearchRequest
+from .artifact_store import DerivedArtifactStore
+from .derived_index import DerivedCatalog
+from .memory.models import MemoryKind
+from .query_models import UnifiedSearchRequest
+from .unified_retrieval import UnifiedRetriever
 
 
 class TraceWriter:
@@ -108,23 +114,197 @@ def _serialize_node(
 
 
 class GraphContextService:
-    def __init__(self, graph: GraphData, index: GraphIndex, embedding_provider: EmbeddingProvider) -> None:
+    def __init__(self, graph: GraphData, index: GraphIndex, embedding_provider: EmbeddingProvider,
+                 *, catalog: DerivedCatalog | None = None, derived_index: GraphIndex | None = None,
+                 reference_time: str | None = None) -> None:
         self.graph = graph
         self.index = index
         self.embedding_provider = embedding_provider
         self.retriever = HybridRetriever(index, graph)
         self.package_builder = ContextPackageBuilder(graph)
+        self.catalog = catalog or DerivedCatalog({})
+        self.derived_index = derived_index
+        self.reference_time = reference_time
+        if reference_time is not None:
+            date.fromisoformat(reference_time)
+        self.derived_status = 'ready' if derived_index is not None else 'not_built'
+
+    def _cutoff(self, requested: str | None) -> str | None:
+        if requested is not None:
+            date.fromisoformat(requested)
+        return min(requested, self.reference_time) if requested and self.reference_time else requested or self.reference_time
+
+    @staticmethod
+    def _record_allowed(node: GraphNode, cutoff: str) -> bool:
+        if node.graph_date is None or node.graph_date > cutoff:
+            return False
+        # Graph construction dates and event dates are independent gates.
+        for key in ('event_time_ms', 'timestamp_ms'):
+            timestamp = node.raw.get(key)
+            if isinstance(timestamp, (int, float)):
+                day = datetime.fromtimestamp(timestamp / 1000, timezone(timedelta(hours=8))).date().isoformat()
+                if day > cutoff:
+                    return False
+        return True
+
+    def _graph_at(self, cutoff: str | None, *, topology_only: bool = False) -> GraphData:
+        if cutoff is None:
+            return self.graph
+        nodes = {key: node for key, node in self.graph.nodes.items() if self._record_allowed(node, cutoff)}
+        edges = {}
+        for key, edge in self.graph.edges.items():
+            if edge.from_node_id not in nodes or edge.to_node_id not in nodes:
+                continue
+            if edge.graph_date is None and edge.event_time_ms is None:
+                continue
+            if edge.graph_date is not None and edge.graph_date > cutoff:
+                continue
+            if edge.event_time_ms is not None and datetime.fromtimestamp(
+                edge.event_time_ms / 1000, timezone(timedelta(hours=8))).date().isoformat() > cutoff:
+                continue
+            edges[key] = edge
+        channels = {}
+        for key, channel in self.graph.channels.items():
+            members = tuple(node_id for node_id in channel.member_node_ids if node_id in nodes)
+            if not members:
+                continue
+            metadata_available = all(not isinstance(channel.raw.get(field), str) or
+                                     channel.raw[field][:10] <= cutoff
+                                     for field in ('available_from', 'graph_date', 'end_date'))
+            if len(members) == len(channel.member_node_ids) and metadata_available:
+                channels[key] = channel
+            elif topology_only:
+                channels[key] = replace(channel, label='', summary='', status=None, relation_origin=None,
+                    im_anchors=(), member_node_ids=members,
+                    raw={'channel_id': key, 'member_node_ids': list(members), 'metadata_clipped': True})
+        memberships = {key: value for key, value in self.graph.channel_memberships.items()
+                       if value.from_node_id in nodes and value.to_node_id in channels}
+        return GraphData(self.graph.run_id, {}, nodes, edges, channels, memberships)
+
+    @staticmethod
+    def load_derived(settings: GraphContextSettings, graph: GraphData) -> tuple[DerivedCatalog | None, GraphIndex | None]:
+        """Validate a complete published build without initializing model clients."""
+        catalog, derived_index = None, None
+        if settings.derived_root is not None:
+            store = DerivedArtifactStore(settings.derived_root, graph.run_id)
+            manifest = store.load_current_manifest()
+            if manifest is not None:
+                required = {'derived_catalog', 'derived_index'}
+                if not required <= manifest.files.keys():
+                    raise ValueError('Complete derived manifest requires full historical catalog and index')
+                if manifest.graph_fingerprint != graph_fingerprint(settings.paths):
+                    raise ValueError('Derived manifest source fingerprint does not match selected graph')
+                build = store.builds / manifest.build_id
+                for relative in manifest.files.values():
+                    if not store._path(build, relative).is_file():
+                        raise ValueError('Complete derived manifest contains missing artifact')
+                catalog = DerivedCatalog.load(store._path(build, manifest.files['derived_catalog']))
+                derived_index = GraphIndex.load(store._path(build, manifest.files['derived_index']))
+                if derived_index.run_id != graph.run_id:
+                    raise ValueError('Derived index run identifier does not match graph')
+                catalog_ids = set(catalog.items)
+                if set(derived_index.records) != catalog_ids:
+                    raise ValueError('Derived index and full historical catalog identities do not match')
+                expected = manifest.provenance.get('construction_fingerprint')
+                if expected is not None and derived_index.fingerprint != expected:
+                    raise ValueError('Derived index construction fingerprint does not match manifest')
+        return catalog, derived_index
 
     @classmethod
-    def from_settings(cls, settings: GraphContextSettings) -> GraphContextService:
+    def from_settings(cls, settings: GraphContextSettings,
+                      *, embedding_provider: EmbeddingProvider | None = None) -> GraphContextService:
         if not settings.index_path.is_file():
             raise FileNotFoundError(
                 f"Index not found at {settings.index_path}; run `graph-context index` before starting MCP"
             )
         graph = load_graph(settings.paths)
         index = GraphIndex.load(settings.index_path)
-        provider = OpenAICompatibleEmbeddingProvider(settings.embedding)
-        return cls(graph=graph, index=index, embedding_provider=provider)
+        provider = embedding_provider or OpenAICompatibleEmbeddingProvider(settings.embedding)
+        catalog, derived_index = cls.load_derived(settings, graph)
+        return cls(graph=graph, index=index, embedding_provider=provider, catalog=catalog,
+                   derived_index=derived_index, reference_time=settings.reference_time)
+
+    def query_workspace(self, *, query: str, reference_time: str | None = None,
+                        start_date: str | None = None, end_date: str | None = None,
+                        top_k: int = 12, max_chars: int = 8_000,
+                        memory_kinds: list[str] | None = None) -> dict[str, Any]:
+        cutoff = self._cutoff(reference_time) or date.today().isoformat()
+        graph = self._graph_at(cutoff)
+        request = UnifiedSearchRequest(query=query, reference_time=cutoff, start_date=start_date,
+            end_date=end_date, top_k=top_k, max_chars=max_chars,
+            memory_kinds=tuple(MemoryKind(kind) for kind in memory_kinds or ()))
+        # An empty public index supplies the same unified path for legacy builds.
+        derived_index = self.derived_index or GraphIndex(run_id=graph.run_id, fingerprint='', records={})
+        result = UnifiedRetriever(derived_index=derived_index, catalog=self.catalog,
+            provider=self.embedding_provider, raw_retriever=HybridRetriever(self.index, graph)).search(request)
+        return result.context_package.to_dict()
+
+    def search_memory(self, *, query: str, memory_kinds: list[str] | None = None,
+                      reference_time: str | None = None, top_k: int = 8) -> dict[str, Any]:
+        cutoff = self._cutoff(reference_time) or date.today().isoformat()
+        derived_index = self.derived_index or GraphIndex(run_id=self.graph.run_id, fingerprint='', records={})
+        result = UnifiedRetriever(derived_index=derived_index, catalog=self.catalog,
+            provider=self.embedding_provider).search(UnifiedSearchRequest(query=query, reference_time=cutoff,
+                memory_kinds=tuple(MemoryKind(kind) for kind in memory_kinds or ()), top_k=top_k))
+        return {'reference_time': cutoff, 'memory': result.context_package.to_dict()['memory'],
+                'coverage': result.coverage, 'truncated': result.context_package.to_dict()['truncated']}
+
+    def _derived_object(self, identifier: str, *, replay: bool, reference_time: str | None,
+                        offset: int, max_chars: int) -> dict[str, Any]:
+        if offset < 0 or not 1 <= max_chars <= 50_000:
+            raise ValueError('offset must be nonnegative and max_chars between 1 and 50000')
+        cutoff = self._cutoff(reference_time) or date.today().isoformat()
+        allowed = {key: item for key, item in self.catalog.items.items()
+                   if item['available_from'] <= cutoff and item['lane'].startswith('replay:') == replay}
+        if identifier in self.catalog.items:
+            if identifier not in allowed:
+                raise ValueError(f'Derived version unavailable at reference_time: {identifier}')
+            key = identifier
+        else:
+            candidates = [(item['available_from'], item.get('version', 1), key)
+                          for key, item in allowed.items() if item.get('object_id') == identifier]
+            if not candidates:
+                raise ValueError(f'Derived object unavailable at reference_time: {identifier}')
+            key = max(candidates)[2]
+        item = dict(allowed[key])
+        item.setdefault('source_window_ids', item.get('window_ids', [item['window_id']] if item.get('window_id') else []))
+        item.setdefault('evidence_node_ids', [])
+        serialized = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        content = serialized[offset:offset + max_chars]
+        next_offset = offset + len(content)
+        more = next_offset < len(serialized)
+        tool, argument = ('get_replay_entry', 'entry_id') if replay else ('get_evolution_object', 'object_id')
+        metadata = {name: item[name] for name in ('object_id', 'memory_id', 'entry_id', 'project_id',
+            'decision_id', 'version', 'lane', 'available_from') if name in item}
+        for field, count_name in (('source_window_ids', 'source_window_count'),
+                                  ('evidence_node_ids', 'evidence_node_count')):
+            values = item[field]
+            metadata[count_name] = len(values)
+            representative = []
+            for value in values[:4]:
+                if len(json.dumps(representative + [value], ensure_ascii=False)) > 400:
+                    break
+                representative.append(value)
+            metadata[field] = representative
+            metadata[field.removesuffix('_ids') + '_omitted_count'] = len(values) - len(representative)
+        # Small objects remain directly readable; oversized objects are lossless JSON pages.
+        return {**(item if len(serialized) <= max_chars and offset == 0 else metadata),
+            'version_id': key, 'reference_time': cutoff, 'offset': offset, 'content': content,
+            'offset_unit': 'serialized_unicode_characters', 'total_chars': len(serialized),
+            'next_offset': next_offset if more else None,
+            'continuation': {argument: key, 'reference_time': cutoff, 'offset': next_offset,
+                             'max_chars': max_chars} if more else None,
+            'continuation_tool': tool if more else None}
+
+    def get_replay_entry(self, *, entry_id: str, reference_time: str | None = None,
+                         offset: int = 0, max_chars: int = 8_000) -> dict[str, Any]:
+        return self._derived_object(entry_id, replay=True, reference_time=reference_time,
+                                    offset=offset, max_chars=max_chars)
+
+    def get_evolution_object(self, *, object_id: str, reference_time: str | None = None,
+                             offset: int = 0, max_chars: int = 8_000) -> dict[str, Any]:
+        return self._derived_object(object_id, replay=False, reference_time=reference_time,
+                                    offset=offset, max_chars=max_chars)
 
     def search_context(
         self,
@@ -138,25 +318,30 @@ class GraphContextService:
         max_neighbors: int = 8,
         relation_types: list[str] | None = None,
         max_chars: int = 6_000,
+        reference_time: str | None = None,
     ) -> dict[str, Any]:
+        cutoff = self._cutoff(reference_time)
+        effective_end = min(end_date, cutoff) if end_date and cutoff else end_date or cutoff
+        graph = self._graph_at(effective_end)
         request = SearchRequest(
             query=query,
             top_k=top_k,
             start_date=start_date,
-            end_date=end_date,
+            end_date=effective_end,
             node_types=frozenset(node_types) if node_types else None,
             expand_hops=expand_hops,
             max_neighbors=max_neighbors,
             relation_types=frozenset(relation_types) if relation_types else None,
         )
         query_vector = self.embedding_provider.embed([query])[0]
-        result = self.retriever.search(request, query_vector)
-        return self.package_builder.build(result, request, max_chars=max_chars).to_dict()
+        result = HybridRetriever(self.index, graph).search(request, query_vector)
+        return ContextPackageBuilder(graph).build(result, request, max_chars=max_chars).to_dict()
 
-    def list_channels(self) -> dict[str, Any]:
+    def list_channels(self, *, reference_time: str | None = None) -> dict[str, Any]:
+        graph = self._graph_at(self._cutoff(reference_time), topology_only=True)
         channels = [
-            _serialize_channel(self.graph.channels[channel_id])
-            for channel_id in sorted(self.graph.channels)
+            _serialize_channel(graph.channels[channel_id])
+            for channel_id in sorted(graph.channels)
         ]
         return {
             "run_id": self.graph.run_id,
@@ -169,14 +354,16 @@ class GraphContextService:
         *,
         channel_id: str,
         include_raw: bool = False,
+        reference_time: str | None = None,
     ) -> dict[str, Any]:
-        channel = self.graph.channels.get(channel_id)
+        graph = self._graph_at(self._cutoff(reference_time), topology_only=True)
+        channel = graph.channels.get(channel_id)
         if channel is None:
-            raise ValueError(f"Unknown channel_id: {channel_id}")
+            raise ValueError(f"Channel unavailable or unknown: {channel_id}")
         nodes: list[dict[str, Any]] = []
         missing_node_ids: list[str] = []
         for node_id in channel.member_node_ids:
-            node = self.graph.nodes.get(node_id)
+            node = graph.nodes.get(node_id)
             if node is None:
                 missing_node_ids.append(node_id)
                 continue
@@ -203,15 +390,17 @@ class GraphContextService:
         channel_id: str,
         max_members: int = 20,
         include_snippets: bool = True,
+        reference_time: str | None = None,
     ) -> dict[str, Any]:
         if max_members < 1 or max_members > 100:
             raise ValueError("max_members must be between 1 and 100")
-        channel = self.graph.channels.get(channel_id)
+        graph = self._graph_at(self._cutoff(reference_time), topology_only=True)
+        channel = graph.channels.get(channel_id)
         if channel is None:
-            raise ValueError(f"Unknown channel_id: {channel_id}")
+            raise ValueError(f"Channel unavailable or unknown: {channel_id}")
         members: list[dict[str, Any]] = []
         for node_id in channel.member_node_ids[:max_members]:
-            node = self.graph.nodes.get(node_id)
+            node = graph.nodes.get(node_id)
             if node is None:
                 continue
             members.append(
@@ -228,7 +417,8 @@ class GraphContextService:
             "truncated": len(members) < len(channel.member_node_ids),
         }
 
-    def read_evidence(self, *, node_id: str, offset: int = 0, max_chars: int = 8_000) -> dict[str, Any]:
+    def read_evidence(self, *, node_id: str, offset: int = 0, max_chars: int = 8_000,
+                      reference_time: str | None = None) -> dict[str, Any]:
         if offset < 0:
             raise ValueError("offset must not be negative")
         if max_chars < 1 or max_chars > 50_000:
@@ -236,6 +426,9 @@ class GraphContextService:
         node = self.graph.nodes.get(node_id)
         if node is None:
             raise ValueError(f"Unknown node_id: {node_id}")
+        cutoff = self._cutoff(reference_time)
+        if cutoff is not None and not self._record_allowed(node, cutoff):
+            raise ValueError(f"Evidence unavailable at reference_time: {node_id}")
         raw = json.dumps(node.raw, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         content = raw[offset : offset + max_chars]
         next_offset = offset + len(content)
@@ -265,6 +458,33 @@ def create_server(
         description="Hybrid retrieval and evidence expansion over Graph2.0 artifacts.",
     )
 
+    @server.tool(description='Query layered workspace memory; inspect coverage before drilling down.', structured_output=True)
+    def query_workspace(query: str, reference_time: str | None = None,
+                        start_date: str | None = None, end_date: str | None = None,
+                        top_k: int = 12, max_chars: int = 8_000,
+                        memory_kinds: list[str] | None = None) -> dict[str, Any]:
+        arguments = dict(query=query, reference_time=reference_time, start_date=start_date,
+                         end_date=end_date, top_k=top_k, max_chars=max_chars, memory_kinds=memory_kinds)
+        return trace_writer.call('query_workspace', arguments, lambda: service.query_workspace(**arguments))
+
+    @server.tool(description='Search typed fact, procedure, preference and experience Memory.', structured_output=True)
+    def search_memory(query: str, memory_kinds: list[str] | None = None,
+                      reference_time: str | None = None, top_k: int = 8) -> dict[str, Any]:
+        arguments = dict(query=query, memory_kinds=memory_kinds, reference_time=reference_time, top_k=top_k)
+        return trace_writer.call('search_memory', arguments, lambda: service.search_memory(**arguments))
+
+    @server.tool(description='Read full Replay entry by canonical or immutable version handle, with Unicode JSON pagination.', structured_output=True)
+    def get_replay_entry(entry_id: str, reference_time: str | None = None,
+                         offset: int = 0, max_chars: int = 8_000) -> dict[str, Any]:
+        arguments = dict(entry_id=entry_id, reference_time=reference_time, offset=offset, max_chars=max_chars)
+        return trace_writer.call('get_replay_entry', arguments, lambda: service.get_replay_entry(**arguments))
+
+    @server.tool(description='Read full Project, Decision or Memory attributes by version handle, with Unicode JSON pagination.', structured_output=True)
+    def get_evolution_object(object_id: str, reference_time: str | None = None,
+                             offset: int = 0, max_chars: int = 8_000) -> dict[str, Any]:
+        arguments = dict(object_id=object_id, reference_time=reference_time, offset=offset, max_chars=max_chars)
+        return trace_writer.call('get_evolution_object', arguments, lambda: service.get_evolution_object(**arguments))
+
     @server.tool(
         description="Search Channels and G1 evidence, then optionally expand explicit graph neighbors.",
         structured_output=True,
@@ -279,6 +499,7 @@ def create_server(
         max_neighbors: int = 8,
         relation_types: list[str] | None = None,
         max_chars: int = 6_000,
+        reference_time: str | None = None,
     ) -> dict[str, Any]:
         arguments = {
             "query": query,
@@ -290,6 +511,7 @@ def create_server(
             "max_neighbors": max_neighbors,
             "relation_types": relation_types,
             "max_chars": max_chars,
+            "reference_time": reference_time,
         }
         return trace_writer.call(
             "search_context",
@@ -301,11 +523,11 @@ def create_server(
         description="List every G2 Channel with its complete source record.",
         structured_output=True,
     )
-    def list_channels() -> dict[str, Any]:
+    def list_channels(reference_time: str | None = None) -> dict[str, Any]:
         return trace_writer.call(
             "list_channels",
-            {},
-            service.list_channels,
+            {'reference_time': reference_time},
+            lambda: service.list_channels(reference_time=reference_time),
         )
 
     @server.tool(
@@ -317,10 +539,12 @@ def create_server(
     def get_channel_nodes(
         channel_id: str,
         include_raw: bool = False,
+        reference_time: str | None = None,
     ) -> dict[str, Any]:
         arguments = {
             "channel_id": channel_id,
             "include_raw": include_raw,
+            "reference_time": reference_time,
         }
         return trace_writer.call(
             "get_channel_nodes",
@@ -336,11 +560,13 @@ def create_server(
         channel_id: str,
         max_members: int = 20,
         include_snippets: bool = True,
+        reference_time: str | None = None,
     ) -> dict[str, Any]:
         arguments = {
             "channel_id": channel_id,
             "max_members": max_members,
             "include_snippets": include_snippets,
+            "reference_time": reference_time,
         }
         return trace_writer.call(
             "expand_channel",
@@ -352,8 +578,10 @@ def create_server(
         description="Read a raw G1 evidence node with character-based pagination.",
         structured_output=True,
     )
-    def read_evidence(node_id: str, offset: int = 0, max_chars: int = 8_000) -> dict[str, Any]:
-        arguments = {"node_id": node_id, "offset": offset, "max_chars": max_chars}
+    def read_evidence(node_id: str, offset: int = 0, max_chars: int = 8_000,
+                      reference_time: str | None = None) -> dict[str, Any]:
+        arguments = {"node_id": node_id, "offset": offset, "max_chars": max_chars,
+                     'reference_time': reference_time}
         return trace_writer.call(
             "read_evidence",
             arguments,

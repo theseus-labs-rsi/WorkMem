@@ -42,6 +42,8 @@ def _doctor(settings: GraphContextSettings) -> int:
         "embedding_model": settings.embedding.model,
         "api_key_configured": bool(os.environ.get("ARK_API_KEY")),
     }
+    _, derived_index = GraphContextService.load_derived(settings, graph)
+    payload['derived_status'] = 'ready' if derived_index is not None else 'not_built'
     if settings.index_path.is_file():
         index = GraphIndex.load(settings.index_path)
         payload["index_run_id"] = index.run_id
@@ -101,9 +103,7 @@ def _split_csv(value: str | None) -> list[str] | None:
 def _search(settings: GraphContextSettings, provider: EmbeddingProvider, args: argparse.Namespace) -> int:
     if not settings.index_path.is_file():
         raise FileNotFoundError(f"Index not found: {settings.index_path}; run `graph-context index` first")
-    graph = load_graph(settings.paths)
-    index = GraphIndex.load(settings.index_path)
-    service = GraphContextService(graph=graph, index=index, embedding_provider=provider)
+    service = GraphContextService.from_settings(settings, embedding_provider=provider)
     payload = service.search_context(
         query=args.query,
         top_k=args.top_k,
@@ -114,6 +114,7 @@ def _search(settings: GraphContextSettings, provider: EmbeddingProvider, args: a
         max_neighbors=args.max_neighbors,
         relation_types=_split_csv(args.relation_types),
         max_chars=args.max_chars,
+        reference_time=args.reference_time,
     )
     _emit(payload)
     return 0
@@ -137,6 +138,16 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--max-neighbors", type=int, default=8)
     search_parser.add_argument("--relation-types", help="Comma-separated relation types")
     search_parser.add_argument("--max-chars", type=int, default=6_000)
+    search_parser.add_argument('--reference-time')
+
+    query = subparsers.add_parser('query', help='Query unified layered workspace memory')
+    query.add_argument('query')
+    query.add_argument('--reference-time')
+    query.add_argument('--start-date')
+    query.add_argument('--end-date')
+    query.add_argument('--top-k', type=int, default=12)
+    query.add_argument('--max-chars', type=int, default=8_000)
+    query.add_argument('--memory-kinds', help='Comma-separated Memory kinds')
 
     subparsers.add_parser("serve", help="Run the stdio MCP Server")
     construct=subparsers.add_parser('construct',help='Build derived Replay and Memory artifacts')
@@ -196,6 +207,12 @@ def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProv
         return _index(settings, provider, force=args.force)
     if args.command == "search":
         return _search(settings, provider, args)
+    if args.command == 'query':
+        service = GraphContextService.from_settings(settings, embedding_provider=provider)
+        _emit(service.query_workspace(query=args.query, reference_time=args.reference_time,
+            start_date=args.start_date, end_date=args.end_date, top_k=args.top_k,
+            max_chars=args.max_chars, memory_kinds=_split_csv(args.memory_kinds)))
+        return 0
     raise AssertionError(f"Unhandled command: {args.command}")
 
 

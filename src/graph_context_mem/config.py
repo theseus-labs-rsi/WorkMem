@@ -16,6 +16,7 @@ class GraphContextSettings:
     index_path: Path
     embedding: EmbeddingConfig
     derived_root: Path | None = None
+    reference_time: str | None = None
 
     @classmethod
     def from_env(cls) -> "GraphContextSettings":
@@ -28,5 +29,6 @@ class GraphContextSettings:
             paths=GraphPaths.resolve(root, run_id),
             index_path=index_path,
             embedding=EmbeddingConfig.from_env(),
-            derived_root=Path(os.environ['GRAPH_CONTEXT_DERIVED_ROOT']) if os.environ.get('GRAPH_CONTEXT_DERIVED_ROOT') else None,
+            derived_root=Path(os.environ.get('GRAPH_CONTEXT_DERIVED_ROOT', str(Path.cwd() / 'indexes' / 'derived'))),
+            reference_time=os.environ.get('GRAPH_REFERENCE_TIME') or None,
         )
