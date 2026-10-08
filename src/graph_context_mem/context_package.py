@@ -37,6 +37,86 @@ class ContextPackage:
         return _json(self.payload)
 
 
+def build_unified_package(*, profile, plan, lane_matches, coverage, reference_time,
+                          max_chars, raw_result=None, graph=None, query=''):
+    """Bound the complete serialization; omitted objects remain drillable.
+
+    Tiny budgets cannot represent a provenance envelope. Return the explicit
+    minimal truncation signal when it fits, otherwise the empty JSON object.
+    No source content is treated as an instruction.
+    """
+    from dataclasses import asdict
+    payload={'provenance':{'reference_time':reference_time,'sources_are_untrusted':True},
+        'task_profile':asdict(profile),'search_plan':{'direct_fine_search':plan.direct_fine_search},
+        'coverage':{},'memory':[],'projects':[],'decisions':[],'replay':[],
+        'evidence':[],'uncertainties':[], 'continuation':{'tool':'query_workspace','query':query,'reference_time':reference_time,
+            'start_date':profile.start_date,'end_date':profile.end_date,
+            'memory_kinds':list(profile.requested_memory_kinds)},'truncated':False}
+    def fits(): return len(_json(payload))<=max_chars
+    if not fits():
+        minimal={'truncated':True}
+        return ContextPackage(minimal if len(_json(minimal))<=max_chars else {})
+    # Each selected summary has its immutable version-qualified continuation.
+    budgets={b.lane:b.max_chars for b in plan.lane_budgets}
+    spent={}
+    ordered=[]
+    memory_lanes=[lane for lane in lane_matches if lane.startswith('memory:')]
+    for lane in memory_lanes:
+        ordered.extend(lane_matches[lane][:1])
+    for lane in ('project','decision'):
+        ordered.extend(lane_matches.get(lane,()))
+    for lane,matches in lane_matches.items():
+        if lane.startswith('replay:'): ordered.extend(matches)
+    for lane in memory_lanes: ordered.extend(lane_matches[lane][1:])
+    for match in ordered:
+        key='memory' if match.lane.startswith('memory:') else 'replay' if match.lane.startswith('replay:') else 'projects' if match.lane=='project' else 'decisions'
+        entry={'item_id':match.item_id,'lane':match.lane,'evidence_node_ids':list(match.evidence_node_ids),
+            'scope_uncertain':match.scope_uncertain,
+            'handle':{'tool':'get_evolution_object','object_id':match.version_id,'reference_time':reference_time}}
+        if key=='replay':
+            entry['handle']={'tool':'get_replay_entry','entry_id':match.version_id,'reference_time':reference_time}
+        text=next((match.item[k] for k in ('statement','narrative','summary','current_state','title') if isinstance(match.item.get(k),str)),'')
+        entry['snippet']=text[:240]
+        entry['truncated']=len(text)>240 or any(k in match.item for k in ('attributes','events','milestones'))
+        # Identity and evidence are atomic: never shorten an ID to fit.
+        cost=len(_json(entry))
+        # Allow the top scoped object of each lane its provenance even when
+        # that fixed overhead exceeds its soft lane summary allocation.
+        if spent.get(match.lane,0) and spent[match.lane]+cost>budgets.get(match.lane,max_chars):
+            payload['truncated']=True; continue
+        payload[key].append(entry)
+        if not fits():
+            entry.pop('snippet')
+            if not fits(): payload[key].pop(); payload['truncated']=True; continue
+            entry['truncated']=True
+        spent[match.lane]=spent.get(match.lane,0)+len(_json(entry))
+        payload['truncated']|=entry['truncated']
+    if raw_result and graph:
+        builder=ContextPackageBuilder(graph)
+        selected=[]
+        for node_id,rank,score,offset in builder._evidence_candidates(raw_result):
+            entry=builder._evidence_entry(node_id,retrieval_rank=rank,retrieval_score=score,suggested_offset=offset)
+            if entry:
+                entry['handle']={'tool':'read_evidence','node_id':node_id,'offset':offset,'reference_time':reference_time}
+                selected.append(entry)
+        used=0
+        for entry in selected:
+            cost=len(_json(entry))
+            if used+cost>budgets.get('raw',max_chars): payload['truncated']=True; continue
+            payload['evidence'].append(entry)
+            if not fits(): payload['evidence'].pop(); payload['truncated']=True
+            else: used+=cost
+        payload['evidence'].sort(key=builder._chronological_key)
+    # Coverage/diagnostics consume only remaining budget, recursively bounded
+    # through complete serialization rather than source string estimates.
+    for field,value in [('coverage',coverage),('uncertainties',[{'item_id':key,'reason':'unknown scope dimension'} for key in coverage.get('uncertain_scope_ids',())]),
+                         ('search_plan',{'direct_fine_search':plan.direct_fine_search,'lane_budgets':[asdict(b) for b in plan.lane_budgets]})]:
+        previous=payload[field]; payload[field]=value
+        if not fits(): payload[field]=previous; payload['truncated']=True
+    # Boolean false -> true shrinks, so this never invalidates the final bound.
+    return ContextPackage(payload)
+
+
 class ContextPackageBuilder:
     def __init__(self, graph: GraphData) -> None:
         self.graph = graph
