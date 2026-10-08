@@ -106,6 +106,8 @@ def validate_source(source):
         if not isinstance(metadata,dict): raise ValueError('invalid evidence metadata')
         for key in ('explicit_preference','outcome_verified'):
             if key in metadata and type(metadata[key]) is not bool: raise ValueError('invalid metadata boolean')
+        if 'effective_time' in metadata: _date(metadata['effective_time'])
+        if 'current_state' in metadata: _text(metadata['current_state'])
     return cutoff
 
 
@@ -204,8 +206,20 @@ def validate_candidates(payload, kind, source, entries, cutoff):
                 for d in backed.values())
             if not grounded: continue
             _text(authority); _text(attributes.get('current_state'))
+            state_text=attributes['current_state']
+            source_texts=[text for e in supporting for text in (e.narrative,*e.state_changes)]
+            if set(ids).intersection(source.project.evidence_node_ids):
+                source_texts.append(source.project.current_state)
+            source_texts.extend(d.decision or '' for d in backed.values())
+            if not any(state_text in text for text in source_texts) and not any(
+                source.evidence_metadata.get(n,{}).get('current_state')==state_text for n in ids): continue
             effective=_date(attributes.get('effective_time'))
             if effective>available: raise ValueError('future fact effective time')
+            known_dates={v for e in supporting for v in (e.start_date,e.end_date)}
+            known_dates.update(d.valid_from for d in backed.values())
+            known_dates.update(source.evidence_metadata[n]['effective_time'] for n in ids
+                if 'effective_time' in source.evidence_metadata.get(n,{}))
+            if effective not in known_dates: raise ValueError('ungrounded fact effective time')
             valid_from=effective
             if valid_to is not None and valid_to < effective: raise ValueError('fact validity precedes effective time')
         elif kind==MemoryKind.PROCEDURE:

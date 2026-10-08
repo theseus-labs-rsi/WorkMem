@@ -58,7 +58,10 @@ MEMORY_SYSTEMS = {
 or decisions; generic project/background knowledge remains Replay and yields no
 candidate. Attributes require effective_time (ISO date), source_authority,
 current_state, task_effect (state/constraint/responsibility/decision). Ground
-authority and task effect in supplied metadata or an effective source decision
+authority and task effect in supplied metadata or an effective source decision.
+current_state must quote actual source state or trusted current_state metadata;
+effective_time must be a source window date, supporting decision valid_from, or
+trusted effective_time metadata
 (source_authority is the decision ID and current_state equals its decision).''',
     'procedure': _MEMORY_COMMON + '''Extract reusable procedures. Attributes require
 nonempty string arrays preconditions, steps (ordered), checks, exceptions.
