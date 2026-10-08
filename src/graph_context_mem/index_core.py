@@ -25,6 +25,17 @@ _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]+|[\u4e00-\u9fff]+")
 
 
 @dataclass(frozen=True, slots=True)
+class IndexDocument:
+    record_id: str
+    item_id: str
+    kind: str
+    node_type: str
+    graph_date: str | None
+    match_offset: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class IndexRecord:
     record_id: str
     item_id: str
@@ -181,6 +192,36 @@ def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
 
 
 class GraphIndex:
+    @classmethod
+    def build_documents(cls, *, run_id, fingerprint, documents, path, provider,
+                        reused_records=None):
+        """Build v2 records; reuse only records whose complete document is unchanged."""
+        documents = tuple(documents)
+        if len({doc.record_id for doc in documents}) != len(documents):
+            raise ValueError('Duplicate document record IDs')
+        reused_records = reused_records or {}
+        records = {}
+        pending = []
+        for doc in documents:
+            old = reused_records.get(doc.record_id)
+            if old is not None and all(getattr(old, key) == value for key, value in asdict(doc).items()):
+                records[doc.record_id] = old
+            else:
+                pending.append(doc)
+        vectors = provider.embed([doc.text for doc in pending]) if pending else []
+        if len(vectors) != len(pending):
+            raise ValueError('Embedding provider returned the wrong number of vectors')
+        for doc, vector in zip(pending, vectors):
+            records[doc.record_id] = IndexRecord(**asdict(doc), vector=tuple(float(v) for v in vector))
+        dimensions = {len(record.vector) for record in records.values()}
+        if dimensions and (0 in dimensions or len(dimensions) != 1):
+            raise ValueError('Embedding vectors have inconsistent or empty dimensions')
+        if any(not math.isfinite(v) for record in records.values() for v in record.vector):
+            raise ValueError('Embedding vectors must be finite')
+        index = cls(run_id, fingerprint, records)
+        index.save(path)
+        return index
+
     def __init__(
         self,
         run_id: str,
