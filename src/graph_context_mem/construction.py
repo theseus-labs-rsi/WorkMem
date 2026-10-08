@@ -1,0 +1,273 @@
+"""Resumable construction with window-local invalidation and atomic publication."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
+import json
+import shutil
+import fcntl
+import os
+from pathlib import Path
+from typing import Sequence
+
+from .artifact_store import DerivedArtifactStore
+from .derived_models import BuildManifest, Granularity, ReplayEntry, ProjectEvolution, DecisionThread, WindowRelation
+from .derived_index import DerivedCatalog, build_derived_index
+from .evolution_builder import EvolutionState
+from .index import GraphIndex
+from .memory.base import MemoryBuilderInput
+from .memory.models import MemoryCandidate
+from .memory.reconciler import current_view
+from .memory.store import MemoryStore
+from .prompts import PROMPT_VERSION, MEMORY_SYSTEMS, EVOLUTION_SYSTEM
+from .replay_builder import _digest, _atomic
+from .windowing import slice_graph, build_window_relations
+
+STAGES=('plan_windows','build_replay','build_evolution','build_memory_candidates','reconcile_memory','build_indexes','validate_build','publish')
+
+def _signature(component):
+    signature=getattr(component,'cache_signature',None)
+    if callable(signature): signature=signature()
+    generator=getattr(component,'generator',None)
+    if signature is None and generator is not None:
+        signature=getattr(generator,'cache_signature',None)
+        if callable(signature): signature=signature()
+    return {'type':type(component).__module__+'.'+type(component).__qualname__,
+            'signature':signature,'budget':getattr(component,'max_input_chars',None),
+            'model':getattr(component,'model',getattr(getattr(component,'config',None),'model',None)),
+            'endpoint':getattr(getattr(component,'config',None),'base_url',None)}
+
+def _latest(rows, key, cutoff):
+    result={}
+    for row in rows:
+        if row.available_from<=cutoff and row.valid_from<=cutoff:
+            old=result.get(getattr(row,key))
+            if old is None or (row.available_from,row.version)>(old.available_from,old.version): result[getattr(row,key)]=row
+    return result
+
+def _merge_versions(previous, rebuilt, key):
+    """Retain audit history and allocate collision-free object revisions."""
+    history=list(previous); result=[]
+    for row in rebuilt:
+        peers=[p for p in history if getattr(p,key)==getattr(row,key)]
+        identical=next((p for p in peers if replace(p,version=1)==replace(row,version=1)),None)
+        revised=identical or replace(row,version=max((p.version for p in peers),default=0)+1)
+        if identical is None: history.append(revised)
+        result.append(revised)
+    return tuple(history),tuple(result)
+
+class ConstructionPipeline:
+    def __init__(self, *, graph, graph_fingerprint, store, planner, replay_builder,
+                 evolution_builder, memory_builders:Sequence, reconciler, embedding_provider,
+                 workers=1):
+        if workers<1: raise ValueError('workers must be positive')
+        self.graph=graph; self.graph_fingerprint=graph_fingerprint; self.store=store
+        self.planner=planner; self.replay_builder=replay_builder; self.evolution_builder=evolution_builder
+        self.memory_builders=tuple(memory_builders); self.reconciler=reconciler
+        self.embedding_provider=embedding_provider; self.workers=workers
+
+    def status(self):
+        current=self.store.load_current_manifest()
+        path=self.store.root/'status.json'
+        progress=json.loads(path.read_text()) if path.exists() else {'status':'idle','stage':None,'completed':0,'total':0}
+        return {**progress,'current_build_id':current.build_id if current else None}
+
+    def _progress(self, build_id, stage, completed=0, total=0, status='running'):
+        _atomic(self.store.root/'status.json',dict(build_id=build_id,stage=stage,completed=completed,total=total,status=status))
+
+    def _rows(self, build, path, kind):
+        return tuple(self.store.read_jsonl(build,path,kind)) if build and (build/path).exists() else ()
+
+    def run(self, start_date, end_date, *, force=False):
+        self.store.root.mkdir(parents=True,exist_ok=True)
+        path=self.store.root/'.construction.lock'
+        descriptor=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        try:
+            fcntl.flock(descriptor,fcntl.LOCK_EX)
+            return self._run(start_date,end_date,force=force)
+        finally:
+            fcntl.flock(descriptor,fcntl.LOCK_UN); os.close(descriptor)
+
+    def _run(self, start_date, end_date, *, force=False):
+        windows=self.planner.plan(self.graph,start_date,end_date)
+        slices={w.window_id:slice_graph(self.graph,w) for w in windows}
+        signatures={'replay':self.replay_builder.cache_signature,'evolution':_signature(self.evolution_builder),
+            'memory':[_signature(b) for b in self.memory_builders],'reconciler':_signature(self.reconciler),
+            'embedding':_signature(self.embedding_provider),'prompts':[PROMPT_VERSION,EVOLUTION_SYSTEM,MEMORY_SYSTEMS]}
+        fingerprints={w.window_id:_digest([asdict(slices[w.window_id]),signatures['replay'],asdict(self.planner.config)]) for w in windows}
+        node_fingerprints={n:_digest(asdict(node)) for n,node in self.graph.nodes.items()}
+        topology_fingerprints={w.window_id:_digest([asdict(e) for e in slices[w.window_id].edges]+[asdict(c) for c in slices[w.window_id].channels]) for w in windows}
+        identity=_digest([start_date,end_date,fingerprints,signatures])
+        parent=self.store.load_current_manifest()
+        old_signatures=parent.provenance.get('signatures',{}) if parent else {}
+        evolution_changed=bool(parent and (old_signatures.get('evolution')!=signatures['evolution'] or old_signatures.get('prompts',[None,None])[1]!=EVOLUTION_SYSTEM))
+        memory_changed=bool(parent and (old_signatures.get('memory')!=signatures['memory'] or old_signatures.get('prompts',[None,None,None])[2]!=MEMORY_SYSTEMS))
+        reconcile_changed=bool(parent and (old_signatures.get('reconciler')!=signatures['reconciler'] or old_signatures.get('embedding')!=signatures['embedding']))
+        if parent and parent.provenance.get('construction_fingerprint')==identity and not force: return parent
+        if force:
+            from uuid import uuid4
+            identity+='-'+uuid4().hex[:12]
+        build_id='build-'+identity[:32]+(identity[64:] if len(identity)>64 else '')
+        build=self.store.builds/build_id
+        if not build.exists(): build=self.store.begin_build(build_id)
+        previous=self.store.builds/parent.build_id if parent else None
+        old_fingerprints=parent.provenance.get('window_fingerprints',{}) if parent else {}
+        changed={w.window_id for w in windows if force or old_fingerprints.get(w.window_id)!=fingerprints[w.window_id]}
+        removed=set(old_fingerprints)-set(fingerprints)
+        old_replay=self._rows(previous,'replay.jsonl',ReplayEntry)
+        old_latest={}
+        for row in old_replay:
+            if row.entry_id not in old_latest or row.version>old_latest[row.entry_id].version: old_latest[row.entry_id]=row
+        try:
+            if previous and not force and (previous/'replay-cache').exists():
+                shutil.copytree(previous/'replay-cache',build/'replay-cache',dirs_exist_ok=True)
+            self._progress(build_id,STAGES[0],len(windows),len(windows))
+            self.store.write_jsonl(build,'windows.jsonl',windows)
+            relations=build_window_relations(windows)
+            self.store.write_jsonl(build,'window_relations.jsonl',relations)
+            self._progress(build_id,STAGES[1],0,len(windows))
+            active=[]; done=0
+            def replay(window):
+                path='checkpoints/replay/'+window.window_id+'.jsonl'
+                if (build/path).exists(): return self._rows(build,path,ReplayEntry)
+                if window.window_id not in changed:
+                    rows=tuple(e for e in old_latest.values() if e.window_id==window.window_id)
+                else:
+                    rows=self.replay_builder.build_window(slices[window.window_id],build/'replay-cache')
+                    adjusted=[]
+                    for e in rows:
+                        old=old_latest.get(e.entry_id)
+                        adjusted.append(replace(e,version=old.version if old and replace(old,version=1)==replace(e,version=1) else old.version+1 if old else 1))
+                    rows=tuple(adjusted)
+                self.store.write_jsonl(build,path,rows)
+                return rows
+            # Layer barriers let higher layers reuse evidence extraction cached by fine.
+            for kind in Granularity:
+                group=[w for w in windows if w.granularity==kind]
+                with ThreadPoolExecutor(max_workers=self.workers) as pool:
+                    for rows in pool.map(replay,group):
+                        active.extend(rows); done+=1; self._progress(build_id,STAGES[1],done,len(windows))
+            history={(e.entry_id,e.version):e for e in old_replay}
+            history.update({(e.entry_id,e.version):e for e in active})
+            self.store.write_jsonl(build,'replay.jsonl',history.values())
+            old_nodes=parent.provenance.get('node_fingerprints',{}) if parent else {}
+            affected_nodes={n for n in set(old_nodes)|set(node_fingerprints) if old_nodes.get(n)!=node_fingerprints.get(n)}
+            old_topology=parent.provenance.get('topology_fingerprints',{}) if parent else {}
+            affected_nodes.update(n for w in windows if w.window_id in changed and old_topology.get(w.window_id)!=topology_fingerprints[w.window_id] and w.window_id in old_topology for n in w.node_ids)
+            affected_projects={p for e in (*active,*old_replay) if set(e.evidence_node_ids)&affected_nodes for p in e.project_ids}
+            if force or evolution_changed or memory_changed or parent and old_signatures.get('replay')!=signatures['replay']:
+                affected_projects.update(p for e in (*active,*old_replay) for p in e.project_ids)
+                affected_nodes.update(n for e in (*active,*old_replay) for n in e.evidence_node_ids)
+            old_projects=self._rows(previous,'projects.jsonl',ProjectEvolution)
+            old_decisions=self._rows(previous,'decisions.jsonl',DecisionThread)
+            affected_projects.update(p.project_id for p in old_projects if set(p.evidence_node_ids)&affected_nodes)
+            changed_dates=[w.end_date for w in windows if w.window_id in changed]+[e.end_date for e in old_replay if e.window_id in removed]
+            cutoff=min(changed_dates) if changed_dates else end_date
+            if force or evolution_changed or memory_changed: cutoff=start_date
+            evolution_rebuild=bool(changed or removed or evolution_changed or force)
+            def retain(row): return not evolution_rebuild or row.project_id not in affected_projects or row.available_from<cutoff
+            ph=tuple(p for p in old_projects if retain(p)); dh=tuple(d for d in old_decisions if retain(d))
+            semantic=self._rows(previous,'semantic_relations.jsonl',WindowRelation)
+            semantic=tuple(r for r in semantic if not ({r.from_id,r.to_id}&(changed|removed)))
+            state=EvolutionState(projects=tuple(_latest(ph,'project_id',cutoff).values()),decisions=tuple(_latest(dh,'decision_id',cutoff).values()),project_versions=ph,decision_versions=dh,semantic_relations=semantic)
+            chronological=sorted(active,key=lambda e:(e.end_date,list(Granularity).index(e.granularity),e.window_id,e.entry_id))
+            suffix=[e for e in chronological if (changed or removed or evolution_changed or force) and e.end_date>=cutoff and (set(e.project_ids)&affected_projects or set(e.evidence_node_ids)&affected_nodes)]
+            evolution_groups={}
+            for e in suffix: evolution_groups.setdefault((e.end_date,e.granularity,e.window_id),[]).append(e)
+            self._progress(build_id,STAGES[2],0,len(evolution_groups))
+            for i,entries in enumerate(evolution_groups.values()):
+                path='checkpoints/evolution/'+str(i)+'.jsonl'
+                if (build/path).exists(): state=self._rows(build,path,EvolutionState)[0]
+                else:
+                    state=self.evolution_builder.replay(tuple(entries),state,window_relations=relations)
+                    self.store.write_jsonl(build,path,(state,))
+                self._progress(build_id,STAGES[2],i+1,len(evolution_groups))
+            old_project_history=self._rows(previous,'project_history.jsonl',ProjectEvolution) or old_projects
+            old_decision_history=self._rows(previous,'decision_history.jsonl',DecisionThread) or old_decisions
+            project_history,rebuilt_projects=_merge_versions(old_project_history,state.project_versions,'project_id')
+            decision_history,rebuilt_decisions=_merge_versions(old_decision_history,state.decision_versions,'decision_id')
+            # Old invalidated suffix stays auditable, but is not candidate input.
+            state=replace(state,project_versions=rebuilt_projects,decision_versions=rebuilt_decisions)
+            final_cutoff=max((e.end_date for e in chronological),default=end_date)
+            state=replace(state,projects=tuple(_latest(rebuilt_projects,'project_id',final_cutoff).values()),decisions=tuple(_latest(rebuilt_decisions,'decision_id',final_cutoff).values()))
+            self.store.write_jsonl(build,'projects.jsonl',rebuilt_projects)
+            self.store.write_jsonl(build,'decisions.jsonl',rebuilt_decisions)
+            self.store.write_jsonl(build,'project_history.jsonl',project_history)
+            self.store.write_jsonl(build,'decision_history.jsonl',decision_history)
+            self.store.write_jsonl(build,'semantic_relations.jsonl',state.semantic_relations)
+            old_candidates=MemoryStore(self.store).load_candidates(previous) if previous else ()
+            def invalid_candidate(c):
+                project_hit=bool(set(c.scope.project_ids)&affected_projects) or any(p.project_id in affected_projects and set(p.evidence_node_ids)&set(c.evidence_node_ids) for p in old_projects)
+                return bool(set(c.evidence_node_ids)&affected_nodes) or project_hit and c.available_from>=cutoff
+            candidates=[c for c in old_candidates if not invalid_candidate(c)]
+            groups={}
+            for e in chronological:
+                for p in _latest(state.project_versions,'project_id',e.end_date).values():
+                    if set(p.evidence_node_ids)&set(e.evidence_node_ids): groups.setdefault((p.project_id,e.granularity,e.end_date),[]).append(e)
+            self._progress(build_id,STAGES[3],0,len(groups))
+            for i,((project_id,kind,day),entries) in enumerate(sorted(groups.items(),key=lambda x:(x[0][2],str(x[0][1]),x[0][0]))):
+                if previous and project_id not in affected_projects: continue
+                if previous and day<cutoff and all(e.window_id not in changed for e in entries): continue
+                path='checkpoints/memory/'+_digest([project_id,str(kind),day])+'.jsonl'
+                if (build/path).exists(): candidates.extend(self._rows(build,path,MemoryCandidate)); continue
+                project=_latest(state.project_versions,'project_id',day)[project_id]
+                decisions=tuple(d for d in _latest(state.decision_versions,'decision_id',day).values() if d.project_id==project_id)
+                eligible=tuple(e for e in chronological if e.end_date<=day and e.available_from<=day)
+                evidence={n for e in eligible for n in e.evidence_node_ids}
+                # Only explicit source metadata; never elevate Agent completion.
+                metadata={n:self.graph.nodes[n].raw['evidence_metadata'] for n in evidence if n in self.graph.nodes and isinstance(self.graph.nodes[n].raw.get('evidence_metadata'),dict)}
+                targets=tuple(dict.fromkeys(e.window_id for e in entries))
+                source=MemoryBuilderInput(project,decisions,eligible,tuple(sorted(evidence)),metadata,(),day,kind,targets)
+                rows=tuple(c for builder in self.memory_builders for c in builder.build(source))
+                allowed=set(targets)
+                if any(c.source_granularity!=kind or not set(c.source_window_ids)<=allowed or c.available_from>day for c in rows): raise ValueError('candidate outside claimed layer/cutoff')
+                self.store.write_jsonl(build,path,rows); candidates.extend(rows)
+                self._progress(build_id,STAGES[3],i+1,len(groups))
+            candidates=tuple({c.candidate_id:c for c in candidates}.values())
+            self._progress(build_id,STAGES[4])
+            prior_memory=MemoryStore(self.store).load_build(previous) if previous else None
+            retained={c.candidate_id for c in candidates}&{c.candidate_id for c in old_candidates}
+            if reconcile_changed or force: retained=set()
+            versions=list(prior_memory.versions if prior_memory else ())
+            if prior_memory:
+                for m in prior_memory.versions:
+                    if m.lifecycle not in {'active','uncertain'}: continue
+                    if not set(m.support_candidate_ids)<=retained:
+                        versions.append(replace(m,lifecycle='superseded',available_from=max(cutoff,m.available_from),version=max(v.version for v in versions if v.memory_id==m.memory_id)+1))
+            if hasattr(self.reconciler,'reset_ledger'): self.reconciler.reset_ledger()
+            new_candidates=tuple(c for c in candidates if c.candidate_id not in retained)
+            prior_candidates=tuple(c for c in candidates if c.candidate_id in retained)
+            memory_checkpoint=build/'memory/current.jsonl'
+            if memory_checkpoint.exists(): memory=MemoryStore(self.store).load_build(build)
+            else:
+                safe_versions=tuple(v for v in (prior_memory.versions if prior_memory else ()) if set(v.support_candidate_ids)<=retained)
+                rebuilt=self.reconciler.reconcile(safe_versions,sorted(new_candidates,key=lambda c:(c.available_from,c.candidate_id)),prior_candidates=prior_candidates)
+                complete_versions,_=_merge_versions(tuple(versions),rebuilt.versions,'memory_id')
+                memory=replace(rebuilt,versions=complete_versions,current=current_view(complete_versions))
+            old_audit=self._rows(previous,'memory/candidate_history.jsonl',MemoryCandidate)
+            audit={c.candidate_id:c for c in (*old_audit,*old_candidates,*candidates)}
+            self.store.write_jsonl(build,'memory/candidate_history.jsonl',audit.values())
+            files=MemoryStore(self.store).write_build(build,candidates=candidates,state=memory)
+            files.update(windows='windows.jsonl',window_relations='window_relations.jsonl',replay='replay.jsonl',projects='projects.jsonl',decisions='decisions.jsonl',semantic_relations='semantic_relations.jsonl')
+            files['memory_candidate_history']='memory/candidate_history.jsonl'
+            files.update(project_history='project_history.jsonl',decision_history='decision_history.jsonl')
+            manifest=BuildManifest.complete(build_id=build_id,run_id=self.store.run_id,graph_fingerprint=self.graph_fingerprint,start_date=start_date,end_date=end_date,parent_build_id=parent.build_id if parent else None,files=files,counts={'windows':len(windows),'changed_windows':len(changed),'replay_entries':len(history),'projects':len(state.projects),'memory_candidates':len(candidates),'memory_versions':len(memory.versions)},provenance={'construction_fingerprint':identity,'window_fingerprints':fingerprints,'node_fingerprints':node_fingerprints,'topology_fingerprints':topology_fingerprints,'signatures':signatures})
+            self._progress(build_id,STAGES[5])
+            reused=None
+            if parent and not force and parent.provenance.get('signatures',{}).get('embedding')==signatures['embedding']:
+                reused=GraphIndex.load(previous/parent.files['derived_index']).records
+            active_ids={e.entry_id for e in active}
+            catalog=DerivedCatalog.from_artifacts(replay_entries=tuple(e for e in history.values() if e.entry_id in active_ids),projects=state.project_versions,decisions=state.decision_versions,memories=memory.versions)
+            from .derived_index import INDEX_PATH, CATALOG_PATH
+            if (build/INDEX_PATH).exists() and (build/CATALOG_PATH).exists() and GraphIndex.load(build/INDEX_PATH).fingerprint==identity:
+                manifest=replace(manifest,files={**manifest.files,'derived_index':INDEX_PATH,'derived_catalog':CATALOG_PATH})
+            else: _,manifest=build_derived_index(store=self.store,build=build,manifest=manifest,catalog=catalog,provider=self.embedding_provider,fingerprint=identity,reused_records=reused)
+            self._progress(build_id,STAGES[6])
+            for item in catalog.items.values():
+                if not set(item.get('evidence_node_ids',()))<=set(self.graph.nodes): raise ValueError('unknown derived evidence')
+            self._progress(build_id,STAGES[7])
+            self.store.publish(build,manifest)
+            self._progress(build_id,STAGES[7],1,1,'complete')
+            return manifest
+        except BaseException:
+            progress=self.status()
+            self._progress(build_id,progress.get('stage'),progress.get('completed',0),progress.get('total',0),status='failed')
+            raise

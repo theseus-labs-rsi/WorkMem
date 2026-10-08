@@ -100,6 +100,10 @@ class ReplayBuilder:
         """Pack short values while advancing through every long-value character."""
         for node in graph_slice.nodes:
             page={'kind':'node','id':node.node_id,'fragments':[]}
+            # JSON arrays add exactly one comma between fragments. Encoding each
+            # fragment once avoids serializing the growing candidate page O(n²).
+            overhead=len(REPLAY_SYSTEM)+len(self._page_prompt(page))
+            encoded_chars=0
             seen=set()
             text_chars=0
             for text_index,(content_path,text) in enumerate(_strings(_raw(node))):
@@ -110,17 +114,21 @@ class ReplayBuilder:
                 while offset<len(text):
                     length=min(self.config.page_chars-text_chars,len(text)-offset)
                     fragment={'content_path':content_path,'text_index':text_index,'offset':offset,'length':length,'text':text[offset:offset+length]}
-                    candidate=dict(page,fragments=page['fragments']+[fragment])
-                    if length<1 or len(REPLAY_SYSTEM)+len(self._page_prompt(candidate))>self.config.max_input_chars:
+                    fragment_chars=len(json.dumps(fragment,ensure_ascii=False,separators=(',', ':')))
+                    candidate_chars=overhead+encoded_chars+fragment_chars+bool(page['fragments'])
+                    if length<1 or candidate_chars>self.config.max_input_chars:
                         if page['fragments']:
                             yield page
                             page={'kind':'node','id':node.node_id,'fragments':[]}
                             text_chars=0
+                            encoded_chars=0
                             continue
-                        while len(REPLAY_SYSTEM)+len(self._page_prompt(candidate))>self.config.max_input_chars:
+                        while overhead+fragment_chars>self.config.max_input_chars:
                             length//=2
                             if not length: raise ValueError('Replay prompt metadata exceeds budget')
                             fragment.update(length=length,text=text[offset:offset+length])
+                            fragment_chars=len(json.dumps(fragment,ensure_ascii=False,separators=(',', ':')))
+                    encoded_chars+=fragment_chars+bool(page['fragments'])
                     page['fragments'].append(fragment)
                     text_chars+=length
                     offset+=length

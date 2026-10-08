@@ -139,11 +139,30 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--max-chars", type=int, default=6_000)
 
     subparsers.add_parser("serve", help="Run the stdio MCP Server")
+    construct=subparsers.add_parser('construct',help='Build derived Replay and Memory artifacts')
+    construct.add_argument('--start-date',required=True)
+    construct.add_argument('--end-date',required=True)
+    construct.add_argument('--force',action='store_true')
+    construct.add_argument('--workers',type=int,default=int(os.environ.get('GRAPH_CONTEXT_CONSTRUCTION_WORKERS','8')))
+    subparsers.add_parser('status',help='Show construction progress and current build')
     return parser
 
 
-def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProvider | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProvider | None = None, construction_pipeline=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command=='status':
+        from .artifact_store import DerivedArtifactStore
+        from .loader import GraphPaths, DEFAULT_SECONDARY_ROOT
+        from .construction import ConstructionPipeline
+        root=Path(os.environ.get('GRAPH_CONTEXT_DERIVED_ROOT',str(Path.cwd()/'derived')))
+        run_id=os.environ.get('GRAPH_CONTEXT_RUN_ID')
+        if not run_id: run_id=GraphPaths.resolve(Path(os.environ.get('GRAPH_CONTEXT_ROOT',str(DEFAULT_SECONDARY_ROOT)))).run_id
+        # Reading status never initializes generation, embeddings, or a raw index.
+        obj=object.__new__(ConstructionPipeline); obj.store=DerivedArtifactStore(root,run_id)
+        _emit(obj.status()); return 0
+    if args.command=='construct' and construction_pipeline is not None:
+        from dataclasses import asdict
+        _emit(asdict(construction_pipeline.run(args.start_date,args.end_date,force=args.force))); return 0
     if args.command == "serve":
         from .mcp_server import main as serve
 
@@ -153,6 +172,26 @@ def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProv
     if args.command == "doctor":
         return _doctor(settings)
     provider = _provider(settings, embedding_provider)
+    if args.command=='construct':
+        from dataclasses import asdict
+        from .artifact_store import DerivedArtifactStore
+        from .construction import ConstructionPipeline
+        from .generation import GenerationConfig, OpenAICompatibleTextGenerator
+        from .windowing import WindowPlanner
+        from .replay_builder import ReplayBuilder
+        from .evolution_builder import EvolutionBuilder
+        from .memory.fact_builder import FactMemoryBuilder
+        from .memory.procedure_builder import ProcedureMemoryBuilder
+        from .memory.preference_builder import PreferenceMemoryBuilder
+        from .memory.experience_builder import ExperienceMemoryBuilder
+        from .memory.reconciler import MemoryReconciler
+        generator=OpenAICompatibleTextGenerator(GenerationConfig.from_env())
+        pipeline=ConstructionPipeline(graph=load_graph(settings.paths),graph_fingerprint=graph_fingerprint(settings.paths),
+            store=DerivedArtifactStore(settings.derived_root or Path.cwd()/'derived',settings.paths.run_id),planner=WindowPlanner(),
+            replay_builder=ReplayBuilder(generator),evolution_builder=EvolutionBuilder(generator),
+            memory_builders=tuple(c(generator) for c in (FactMemoryBuilder,ProcedureMemoryBuilder,PreferenceMemoryBuilder,ExperienceMemoryBuilder)),
+            reconciler=MemoryReconciler(provider,generator),embedding_provider=provider,workers=args.workers)
+        _emit(asdict(pipeline.run(args.start_date,args.end_date,force=args.force))); return 0
     if args.command == "index":
         return _index(settings, provider, force=args.force)
     if args.command == "search":

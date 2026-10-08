@@ -23,6 +23,8 @@ class MemoryBuilderInput:
     evidence_metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
     verified_outcome_ids: tuple[str, ...] = ()
     reference_time: str | None = None
+    source_granularity: Granularity | None = None
+    target_window_ids: tuple[str, ...] = ()
 
 
 class MemoryBuilder(Protocol):
@@ -73,6 +75,10 @@ def validate_source(source):
         windows[e.window_id] = (e.granularity,e.start_date,e.end_date,e.available_from)
         evidence.update(e.evidence_node_ids)
     if not windows: raise ValueError('Replay sources required')
+    if source.source_granularity is not None and not isinstance(source.source_granularity,Granularity): raise ValueError('invalid claimed layer')
+    if source.target_window_ids:
+        if not set(_strings(source.target_window_ids))<=windows.keys(): raise ValueError('unknown target window')
+        if any(windows[w][0]!=source.source_granularity for w in source.target_window_ids): raise ValueError('target window outside claimed layer')
     cutoff = _date(source.reference_time) if source.reference_time else max(e.end_date for e in source.replay_entries)
     if any(e.end_date > cutoff or e.available_from > cutoff for e in source.replay_entries):
         raise ValueError('future Replay source')
@@ -287,7 +293,9 @@ class GeneratedMemoryBuilder:
         cutoff=validate_source(source)
         result={}
         for granularity in Granularity:
+            if source.source_granularity is not None and granularity != source.source_granularity: continue
             entries=tuple(e for e in source.replay_entries if e.granularity==granularity)
+            if source.target_window_ids: entries=tuple(e for e in entries if e.window_id in source.target_window_ids)
             if not entries: continue
             rows={}
             for prompt in _bounded_prompts(self.kind,source,entries,self.max_input_chars):

@@ -55,6 +55,10 @@ def current_view(versions):
     return tuple(m for m in latest.values() if m.lifecycle in {'active','uncertain'})
 
 class MemoryReconciler:
+    def reset_ledger(self):
+        """Start a construction cycle with an authoritative retained ledger."""
+        self._ledger={}
+
     def __init__(self, embedding_provider, generator, *, max_input_chars=32000):
         if max_input_chars<512: raise ValueError('invalid alignment budget')
         self.embedding_provider=embedding_provider; self.generator=generator
