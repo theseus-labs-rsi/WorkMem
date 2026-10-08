@@ -58,6 +58,10 @@ complete value for each provenance_batch. context_only sources provide history;
 Complete source_fields envelopes pack whole named fields of one attributed
 source record. input.* fields carry trusted caller metadata. A record/window
 support is emitted once even if multiple Replay entries repeat that evidence.
+For a standalone context_only=true envelope, return an empty candidates array.
+For other attributed envelopes, candidate evidence must be a subset of that
+envelope's evidence_node_ids and support only its window_id. Do not borrow IDs
+from another record or provenance batch or assign a different target window.
 candidate evidence/windows must come from the selected granularity only. Never
 label contextual evidence from a different layer as this layer's support.
 '''

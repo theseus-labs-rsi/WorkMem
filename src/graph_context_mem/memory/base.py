@@ -1,5 +1,5 @@
 """Shared validation, lossless batching, and provenance for typed builders."""
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 import hashlib
 import json
@@ -307,6 +307,27 @@ def validate_candidates(payload, kind, source, entries, cutoff):
     return tuple(result)
 
 
+def _response_entries(prompt, response, entries):
+    """Bind one fallback response to the record/window/batch actually supplied."""
+    envelope=json.loads(prompt)
+    if 'source_type' not in envelope: return entries
+    if not isinstance(response,dict) or not isinstance(response.get('candidates'),list):
+        raise ValueError('invalid candidate payload')
+    if envelope['context_only'] and response['candidates']:
+        raise ValueError('context-only prompt cannot produce Memory candidates')
+    allowed=set(envelope['evidence_node_ids'])
+    window=envelope['window_id']
+    for row in response['candidates']:
+        if not isinstance(row,dict): raise ValueError('invalid candidate object')
+        if not set(_strings(row.get('evidence_node_ids',())))<=allowed:
+            raise ValueError('candidate outside prompt evidence')
+        if 'source_window_ids' in row and not set(_strings(row['source_window_ids']))<={window}:
+            raise ValueError('candidate outside prompt window')
+    return tuple(replace(e,evidence_node_ids=tuple(n for n in e.evidence_node_ids if n in allowed))
+        for e in entries if e.window_id==window and set(e.evidence_node_ids)&allowed
+        and (envelope['source_type']!='replay' or e.entry_id==envelope['source_id']))
+
+
 class GeneratedMemoryBuilder:
     kind: MemoryKind
     def __init__(self, generator: TextGenerator, *, max_input_chars=32000):
@@ -326,7 +347,8 @@ class GeneratedMemoryBuilder:
             for prompt in _bounded_prompts(self.kind,source,entries,self.max_input_chars):
                 response=self.generator.generate_json(system=MEMORY_SYSTEMS[self.kind],prompt=prompt)
                 # Validate each fragment response before combining; invalid rows never disappear in deduplication.
-                candidates=validate_candidates(response,self.kind,source,entries,cutoff)
+                local_entries=_response_entries(prompt,response,entries)
+                candidates=validate_candidates(response,self.kind,source,local_entries,cutoff)
                 for candidate in candidates:
                     row={key:getattr(candidate,key) for key in ('statement','explicit',
                         'outcome_verified','confidence','valid_from','valid_to')}
