@@ -52,6 +52,11 @@ verification metadata. Distinct granularities repeating the same original G1
 evidence do not provide independent corroboration. Serialized-json fragments
 are lossless numbered offsets in the original source: use visible source facts,
 never infer omitted tails or treat fragments as deletion of historical facts.
+Each oversized field fragment names its source object, source_field, supporting
+window and original G1 IDs. Its serialized-json offsets reassemble that field's
+complete value for each provenance_batch. context_only sources provide history;
+candidate evidence/windows must come from the selected granularity only. Never
+label contextual evidence from a different layer as this layer's support.
 '''
 MEMORY_SYSTEMS = {
     'fact': _MEMORY_COMMON + '''Extract effective state, constraints, responsibilities

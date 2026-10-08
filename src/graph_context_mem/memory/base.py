@@ -116,8 +116,43 @@ def _bounded_prompts(kind, source, entries, budget):
     if len(serialized) <= budget:
         yield serialized
         return
-    header = {'kind':str(kind), 'project_id':source.project.project_id,
-        'granularity':str(entries[0].granularity)}
+    focus=entries[0].granularity
+    records=[('project',source.project.project_id,asdict(source.project),
+        source.project.window_ids,source.project.evidence_node_ids)]
+    records.extend(('decision',d.decision_id,asdict(d),d.window_ids,d.evidence_node_ids) for d in source.decisions)
+    records.extend(('replay',e.entry_id,asdict(e),(e.window_id,),e.evidence_node_ids) for e in source.replay_entries)
+    for source_type,source_id,fields,windows,evidence in records:
+        for e in source.replay_entries:
+            ids=tuple(n for n in e.evidence_node_ids if n in evidence)
+            if e.window_id not in windows or not ids: continue
+            header={'kind':str(kind),'project_id':source.project.project_id,
+                'granularity':str(focus),'source_type':source_type,'source_id':source_id,
+                'window_id':e.window_id,'source_granularity':str(e.granularity),
+                'context_only':e.granularity!=focus}
+            # Localized provenance batches bound large evidence lists too. Each
+            # batch gets the complete field text; never clip a support ID or tail.
+            batches=[]; batch=[]
+            for node_id in ids:
+                if batch and len(json.dumps([*batch,node_id],ensure_ascii=False))>budget//4:
+                    batches.append(batch); batch=[]
+                batch.append(node_id)
+            if batch: batches.append(batch)
+            for number,batch in enumerate(batches):
+                for name,value in fields.items():
+                    yield from _field_prompts({**header,'evidence_node_ids':batch,
+                        'provenance_batch':number,'source_field':name},value,budget)
+                # Verification/extraction metadata is caller input, not model authority.
+                metadata={n:source.evidence_metadata[n] for n in batch if n in source.evidence_metadata}
+                for name,value in {'evidence_metadata':metadata,
+                    'known_entity_ids':source.known_entity_ids,
+                    'verified_outcome_ids':tuple(n for n in batch if n in source.verified_outcome_ids),
+                    'reference_time':source.reference_time}.items():
+                    yield from _field_prompts({**header,'evidence_node_ids':batch,
+                        'provenance_batch':number,'source_field':'input.'+name},value,budget)
+
+
+def _field_prompts(header, value, budget):
+    serialized=json.dumps(value,ensure_ascii=False,separators=(',',':'))
     offset = 0
     while offset < len(serialized):
         low, high, best = 1, len(serialized)-offset, None
@@ -152,7 +187,7 @@ def _grounded_explicit(row, kind, source, entries, ids):
 def validate_candidates(payload, kind, source, entries, cutoff):
     if not isinstance(payload,dict) or not isinstance(payload.get('candidates'),list): raise ValueError('invalid candidate payload')
     result=[]
-    evidence={n for e in source.replay_entries for n in e.evidence_node_ids}
+    evidence={n for e in entries for n in e.evidence_node_ids}
     entities=set(source.known_entity_ids)|set(source.project.actor_ids)
     for row in payload['candidates']:
         if not isinstance(row,dict): raise ValueError('invalid candidate object')
@@ -170,7 +205,7 @@ def validate_candidates(payload, kind, source, entries, cutoff):
         scope=MemoryScope(**{key:_strings(value) for key,value in scope_data.items()})
         if not set(scope.project_ids)<={source.project.project_id} or not set(scope.entity_ids)<=entities:
             raise ValueError('unknown scope ID')
-        supporting=tuple(e for e in source.replay_entries if set(ids).intersection(e.evidence_node_ids))
+        supporting=tuple(e for e in entries if set(ids).intersection(e.evidence_node_ids))
         actual_windows=tuple(dict.fromkeys(e.window_id for e in supporting))
         windows=_strings(row.get('source_window_ids',actual_windows))
         if not windows or not set(windows)<=set(actual_windows): raise ValueError('unknown or unsupported candidate window')
