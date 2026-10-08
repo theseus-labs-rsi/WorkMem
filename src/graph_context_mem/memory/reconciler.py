@@ -9,7 +9,6 @@ import hashlib
 import json
 import math
 from .models import CanonicalMemory, MemoryCandidate, MemoryKind, MemoryScope, ReconcileDecision, ReconcileState
-from .base import _field_prompts
 
 ACTIONS = {'new','reinforce','revise','conflict','supersede','defer'}
 
@@ -74,34 +73,69 @@ class MemoryReconciler:
         norm=math.sqrt(sum(v*v for v in x)*sum(v*v for v in y))
         return sum(u*v for u,v in zip(x,y))/norm if norm else 0
 
+    def _comparison_prompts(self,c,target,target_type,prior_history=()):
+        candidate={**asdict(c),'source_id':c.candidate_id}
+        other={**asdict(target),'source_id':target.memory_id,
+            'prior_history':[asdict(m) for m in prior_history if m.version!=target.version]}
+        header={'target_type':target_type,'allowed_'+target_type+'_ids':[target.memory_id]}
+        payload={**header,'candidate':candidate,'target':other,'comparison_index':0,'comparison_count':1}
+        encode=lambda row:json.dumps(row,ensure_ascii=False,separators=(',',':'))
+        if len(encode(payload))<=self.max_input_chars:
+            yield encode(payload); return
+        # Every bounded call contains both attributed claims AND context. Each
+        # source JSON component is covered losslessly; round-robin repetition
+        # pairs unequal fragment counts without dropping any source tail.
+        def fragments(value):
+            text=encode(value); result=[]; offset=0
+            # JSON escaping can expand serialized JSON again. Use a conservative
+            # per-component budget then enforce the final complete prompt bound.
+            size=max(1,(self.max_input_chars-1000)//32)
+            while offset<len(text):
+                chunk=text[offset:offset+size]
+                result.append({'format':'serialized-json','offset':offset,'total_chars':len(text),'text':chunk})
+                offset+=len(chunk)
+            return result
+        claims=[fragments(row['statement']) for row in (candidate,other)]
+        contexts=[fragments({k:v for k,v in row.items() if k!='statement'}) for row in (candidate,other)]
+        count=max(map(len,(*claims,*contexts)))
+        for i in range(count):
+            pair={**header,'comparison_index':i,'comparison_count':count}
+            for key,row,claim,context in zip(('candidate','target'),(candidate,other),claims,contexts):
+                pair[key]={'source_id':row['source_id'],'kind':row['kind'],
+                    'available_from':row['available_from'],'source_version':row.get('version'),
+                    'statement_fragment':claim[i%len(claim)],'context_fragment':context[i%len(context)]}
+            prompt=encode(pair)
+            if len(prompt)>self.max_input_chars: raise ValueError('alignment prompt budget too small for provenance')
+            yield prompt
+
     def _alignment(self,c,matches,history, *, target_type='memory'):
         exact=[m for m in matches if m.statement==c.statement and m.scope==c.scope]
         if len(exact)==1: return 'reinforce',exact[0]
         ranked=sorted(((self._score(c.statement,m.statement),m) for m in matches),key=lambda row:(-row[0],row[1].memory_id))
         if not ranked or ranked[0][0]<.35: return 'new',None
         # Similarity alone cannot distinguish paraphrase, revision, contradiction.
-        allowed={m.memory_id:m for _,m in ranked}
-        decisions=[]
-        records=[('candidate',c.candidate_id,asdict(c))]
-        records.extend((target_type,m.memory_id,asdict(m)) for m in history
-            if m.memory_id in allowed and m.available_from<=c.available_from)
-        for kind,identity,row in records:
-            for field,value in row.items():
-                header={'source_type':kind,'source_id':identity,'source_field':field,
-                    'source_version':row.get('version'),'target_type':target_type,
-                    'candidate_id':c.candidate_id,'allowed_'+target_type+'_ids':sorted(allowed)}
-                for prompt in _field_prompts(header,value,self.max_input_chars):
-                    response=self.generator.generate_json(system='Align attributed fragments. Return action, target_type and '+target_type+'_id. Reinforce means equivalent claims. Use new for unrelated claims and defer when insufficient; no promotion authority.',prompt=prompt)
-                    action=response.get('action'); mid=response.get(target_type+'_id')
-                    if response.get('target_type', 'memory')!=target_type:
-                        raise ValueError('invalid alignment target type')
-                    if action not in ACTIONS or (action in {'new','defer'} and mid is not None) or (action not in {'new','defer'} and mid not in allowed):
-                        raise ValueError('invalid alignment action or memory ID')
-                    if action!='defer': decisions.append((action,mid))
-        if not decisions: return 'defer',None
-        if len(set(decisions))!=1: return 'defer',None
-        action,mid=decisions[0]
-        return action,allowed.get(mid)
+        # Compare one known ranked target per call, including its eligible
+        # historical contexts. No stateless request depends on a previous call.
+        matched=[]; saw_defer=False
+        for _,target in ranked:
+            contexts=[m for m in history if m.memory_id==target.memory_id and m.available_from<=c.available_from]
+            decisions=[]
+            for prompt in self._comparison_prompts(c,target,target_type,contexts):
+                response=self.generator.generate_json(system='Compare paired attributed claims and context; prior_history explains the latest target but is not an alternate current claim. Return action, target_type and '+target_type+'_id. Reinforce means equivalent claims. Use new for unrelated claims. Partial source fragments require defer whenever insufficient; each fragment decision must be independently supported. No promotion authority.',prompt=prompt)
+                action=response.get('action'); mid=response.get(target_type+'_id')
+                if response.get('target_type','memory')!=target_type or action not in ACTIONS or (
+                    action in {'new','defer'} and mid is not None) or (
+                    action not in {'new','defer'} and mid!=target.memory_id):
+                    raise ValueError('invalid alignment action or target ID')
+                decisions.append((action,mid))
+            # Require complete source coverage and unanimous supported decisions;
+            # one defer or conflict between fragments blocks this alignment.
+            if not decisions or any(a=='defer' for a,_ in decisions) or len(set(decisions))!=1:
+                saw_defer=True; continue
+            action,mid=decisions[0]
+            if action!='new': matched.append((action,target))
+        if saw_defer or len(matched)>1: return 'defer',None
+        return matched[0] if matched else ('new',None)
 
     def reconcile(self, versions, candidates, *, prior_candidates=()):
         history=list(versions); ledger=dict(self._ledger)

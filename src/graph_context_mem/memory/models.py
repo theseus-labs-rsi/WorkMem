@@ -5,6 +5,26 @@ from typing import Any
 from ..derived_models import Granularity
 
 
+class FrozenAttributes(dict):
+    """JSON-compatible immutable mapping; nested values are frozen too."""
+    def _immutable(self, *args, **kwargs):
+        raise TypeError('Canonical Memory attributes are immutable')
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = __ior__ = _immutable
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+def freeze_attributes(value):
+    if isinstance(value, dict):
+        return FrozenAttributes((key,freeze_attributes(item)) for key,item in value.items())
+    if isinstance(value, (list,tuple)):
+        return tuple(freeze_attributes(item) for item in value)
+    if value is None or isinstance(value,(str,int,float,bool)):
+        return value
+    raise TypeError('Canonical attributes must contain JSON values')
+
+
 class MemoryKind(StrEnum):
     FACT = 'fact'
     PROCEDURE = 'procedure'
@@ -62,6 +82,9 @@ class CanonicalMemory:
     source_window_ids: tuple[str, ...] = ()
     explicit: bool = False
     outcome_verified: bool = False
+
+    def __post_init__(self):
+        object.__setattr__(self,'attributes',freeze_attributes(self.attributes))
 
 
 @dataclass(frozen=True, slots=True)
