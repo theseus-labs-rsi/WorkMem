@@ -61,7 +61,17 @@ class UnifiedRetriever:
             lane=budget.lane
             if lane=='raw': continue
             eligible=self.catalog.eligible_ids(as_of=cutoff,lanes={lane})
-            eligible={key for key in eligible if date_allowed(self.catalog.get(key)['available_from'],profile.start_date,end)}
+            if lane.startswith('replay:'):
+                eligible={key for key in eligible if
+                    self.catalog.get(key).get('start_date',self.catalog.get(key)['available_from'])<=end and
+                    (not profile.start_date or self.catalog.get(key).get('end_date',self.catalog.get(key)['available_from'])>=profile.start_date)}
+            else:
+                # Availability is an as-of construction gate, not the event
+                # date of an enduring preference or current project state.
+                eligible={key for key in eligible if
+                    (not self.catalog.get(key).get('valid_from') or self.catalog.get(key)['valid_from']<=end) and
+                    (not profile.start_date or not self.catalog.get(key).get('valid_to') or
+                     self.catalog.get(key)['valid_to']>=profile.start_date)}
             # Scope exclusion also precedes candidate truncation.
             if lane.startswith('memory:'):
                 eligible={key for key in eligible if scope_match(self.catalog.get(key).get('scope',{}),profile)[0]>0}
@@ -96,9 +106,18 @@ class UnifiedRetriever:
                 for node_id in match.evidence_node_ids:
                     if self.raw_retriever:
                         node=self.raw_retriever.graph.nodes.get(node_id)
-                        if node is None or not date_allowed(node.graph_date,profile.start_date,end): continue
+                        if node is None or not date_allowed(node.graph_date,None,cutoff): continue
                     if node_id not in seen:
                         seen.add(node_id); handles.append({'tool':'read_evidence','node_id':node_id,'reference_time':cutoff})
+        if raw_result:
+            for match in raw_result.matches:
+                for node_id in match.evidence_node_ids:
+                    if node_id not in seen:
+                        seen.add(node_id); handles.append({'tool':'read_evidence','node_id':node_id,
+                            'offset':match.match_offset if node_id==match.item_id else 0,'reference_time':cutoff})
+            for path in raw_result.expansion_paths:
+                if path.to_node_id not in seen:
+                    seen.add(path.to_node_id); handles.append({'tool':'read_evidence','node_id':path.to_node_id,'offset':0,'reference_time':cutoff})
         coverage={'eligible_counts':counts,'uncertain_scope_ids':unknown,
             'empty_lanes':[lane for lane,matches in grouped.items() if not matches],
             'raw_available':self.raw_retriever is not None}

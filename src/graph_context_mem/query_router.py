@@ -16,6 +16,9 @@ class QueryRouter:
              start_date=None, end_date=None, memory_kinds=()):
         cutoff=reference_time or date.today().isoformat()
         date.fromisoformat(cutoff)
+        for value in (start_date,end_date):
+            if value is not None: date.fromisoformat(value)
+        if start_date and end_date and start_date>end_date: raise ValueError('Inverted explicit date range')
         eligible=self.catalog.eligible_ids(as_of=cutoff,lanes=LANES) if self.catalog else set()
         inventory=[self.catalog.get(key) for key in sorted(eligible)] if self.catalog else []
         projects=[]; entities=[]; scoped_tasks=[]; direct=bool(re.search(r'\d{4}-\d{2}-\d{2}|(?:node|doc|im|meeting)[_:-]\w+',query,re.I))
@@ -67,10 +70,20 @@ class QueryRouter:
                 profile=replace(profile,requested_memory_kinds=tuple(MemoryKind))
         if memory_kinds: profile=replace(profile,requested_memory_kinds=tuple(MemoryKind(k) for k in memory_kinds))
         # The caller's explicit dates dominate generated dates.
-        profile=replace(profile,start_date=start_date or profile.start_date,end_date=end_date or profile.end_date)
+        merged_start=start_date or profile.start_date
+        merged_end=end_date or profile.end_date
+        if merged_start and merged_end and merged_start>merged_end:
+            # Explicit bounds are authoritative; discard incompatible inferred
+            # bounds instead of silently producing an impossible time window.
+            merged_start,merged_end=start_date,end_date
+        profile=replace(profile,start_date=merged_start,end_date=merged_end)
+        report=report or profile.intent=='report' or profile.deliverable_type=='report' or 'report' in profile.task_types
+        planning=planning or profile.intent in ('plan','planning') or 'plan' in profile.task_types or 'planning' in profile.task_types
+        long_range=bool(profile.start_date and profile.end_date and
+            (date.fromisoformat(profile.end_date)-date.fromisoformat(profile.start_date)).days>=28)
         lanes=['raw','replay:base','project','decision']
         if direct: lanes.append('replay:fine')
-        if report or planning or any(w in q for w in ('quarter','month','季度','月')): lanes.extend(['replay:month','replay:quarter'])
+        if report or planning or long_range or any(w in q for w in ('quarter','month','季度','月')): lanes.extend(['replay:month','replay:quarter'])
         lanes.extend('memory:'+kind.value for kind in profile.requested_memory_kinds)
         budgets=tuple(LaneBudget(lane,top_k,max(1,max_chars//len(lanes))) for lane in dict.fromkeys(lanes))
         return profile,SearchPlan(profile,budgets,direct)

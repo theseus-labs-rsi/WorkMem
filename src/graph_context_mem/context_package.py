@@ -41,8 +41,7 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
                           max_chars, raw_result=None, graph=None, query=''):
     """Bound the complete serialization; omitted objects remain drillable.
 
-    Tiny budgets cannot represent a provenance envelope. Return the explicit
-    minimal truncation signal when it fits, otherwise the empty JSON object.
+    Reject budgets that cannot represent the mandatory provenance envelope.
     No source content is treated as an instruction.
     """
     from dataclasses import asdict
@@ -54,8 +53,8 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
             'memory_kinds':list(profile.requested_memory_kinds)},'truncated':False}
     def fits(): return len(_json(payload))<=max_chars
     if not fits():
-        minimal={'truncated':True}
-        return ContextPackage(minimal if len(_json(minimal))<=max_chars else {})
+        minimum=len(_json(payload))
+        raise ValueError(f'max_chars={max_chars} is insufficient; minimum {minimum} required for provenance envelope')
     # Each selected summary has its immutable version-qualified continuation.
     budgets={b.lane:b.max_chars for b in plan.lane_budgets}
     spent={}
@@ -79,17 +78,28 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
         entry['snippet']=text[:240]
         entry['truncated']=len(text)>240 or any(k in match.item for k in ('attributes','events','milestones'))
         # Identity and evidence are atomic: never shorten an ID to fit.
-        cost=len(_json(entry))
-        # Allow the top scoped object of each lane its provenance even when
-        # that fixed overhead exceeds its soft lane summary allocation.
-        if spent.get(match.lane,0) and spent[match.lane]+cost>budgets.get(match.lane,max_chars):
-            payload['truncated']=True; continue
+        remaining=budgets.get(match.lane,max_chars)-spent.get(match.lane,2)
+        cost=len(_json(entry))+1
+        if cost>remaining:
+            entry.pop('snippet'); entry['truncated']=True
+            cost=len(_json(entry))+1
+            if cost>remaining and len(match.evidence_node_ids)>1:
+                # Full source lists remain in the versioned object. Package
+                # representatives are complete IDs with explicit omissions.
+                entry['evidence_node_count']=len(match.evidence_node_ids)
+                for count in (3,1):
+                    entry['evidence_node_ids']=list(match.evidence_node_ids[:count])
+                    entry['evidence_omitted_count']=len(match.evidence_node_ids)-len(entry['evidence_node_ids'])
+                    cost=len(_json(entry))+1
+                    if cost<=remaining: break
+            if cost>remaining:
+                payload['truncated']=True; continue
         payload[key].append(entry)
         if not fits():
             entry.pop('snippet')
             if not fits(): payload[key].pop(); payload['truncated']=True; continue
             entry['truncated']=True
-        spent[match.lane]=spent.get(match.lane,0)+len(_json(entry))
+        spent[match.lane]=spent.get(match.lane,2)+len(_json(entry))+1
         payload['truncated']|=entry['truncated']
     if raw_result and graph:
         builder=ContextPackageBuilder(graph)
@@ -99,9 +109,9 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
             if entry:
                 entry['handle']={'tool':'read_evidence','node_id':node_id,'offset':offset,'reference_time':reference_time}
                 selected.append(entry)
-        used=0
+        used=2
         for entry in selected:
-            cost=len(_json(entry))
+            cost=len(_json(entry))+1
             if used+cost>budgets.get('raw',max_chars): payload['truncated']=True; continue
             payload['evidence'].append(entry)
             if not fits(): payload['evidence'].pop(); payload['truncated']=True
