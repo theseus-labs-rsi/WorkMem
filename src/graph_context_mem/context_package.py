@@ -96,7 +96,7 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
                 payload['truncated']=True; continue
         payload[key].append(entry)
         if not fits():
-            entry.pop('snippet')
+            entry.pop('snippet', None)
             if not fits(): payload[key].pop(); payload['truncated']=True; continue
             entry['truncated']=True
         spent[match.lane]=spent.get(match.lane,2)+len(_json(entry))+1
