@@ -26,6 +26,11 @@ including explicitly attributed catalog context. Aliases are proposals, never gr
 merge distinct projects. Semantic relations require relation_type, from_id, to_id,
 evidence_node_ids; types continues/branches/merges, supplements/revises/conflicts,
 depends_on/blocks/transitions, and compatibility types supports/contradicts/resolves.
+Relations are window-to-window: from_id and to_id must be exact members of known_windows in THIS request envelope.
+Never use project IDs, decision IDs, local_ref/project_ref, G1 evidence IDs, or
+invented IDs as relation endpoints. Never borrow endpoints from another page.
+If no relation between supplied windows is supported by supplied evidence,
+return relations: []. Do not substitute a project or decision relation.
 Do not emit topology follows/contains as semantic relations. Time and versions are
 system assigned. Retain detailed facts without inventing historical outcomes.'''
 
