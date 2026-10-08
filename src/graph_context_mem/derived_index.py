@@ -14,7 +14,8 @@ from .index_core import PASSAGE_CHARS, PASSAGE_OVERLAP
 
 INDEX_PATH = 'indexes/derived-index.json.gz'
 CATALOG_PATH = 'catalog/items.jsonl'
-LANES = {'replay:fine', 'replay:base', 'replay:month', 'replay:quarter', 'project', 'decision'}
+LANES = {'replay:fine', 'replay:base', 'replay:month', 'replay:quarter', 'project', 'decision',
+         'memory:fact', 'memory:procedure', 'memory:preference', 'memory:experience'}
 
 class DerivedCatalog:
     def __init__(self, items: Mapping[str, dict[str, Any]]) -> None:
@@ -46,20 +47,26 @@ class DerivedCatalog:
             order = (value['available_from'], value.get('version', 1), key)
             if identity not in latest or order > latest[identity][0]:
                 latest[identity] = (order, key)
-        return {entry[1] for entry in latest.values()}
+        return {entry[1] for entry in latest.values()
+                if not self.items[entry[1]]['lane'].startswith('memory:') or
+                (self.items[entry[1]].get('lifecycle') in {'active','uncertain'}
+                 and self.items[entry[1]]['valid_from'] <= as_of
+                 and (self.items[entry[1]].get('valid_to') is None or self.items[entry[1]]['valid_to'] >= as_of))}
 
     @classmethod
-    def from_artifacts(cls, *, replay_entries=(), projects=(), decisions=()):
+    def from_artifacts(cls, *, replay_entries=(), projects=(), decisions=(), memories=()):
         items = {}
         for lane, artifacts, id_field in [('replay', replay_entries, 'entry_id'),
                                           ('project', projects, 'project_id'),
-                                          ('decision', decisions, 'decision_id')]:
+                                          ('decision', decisions, 'decision_id'),
+                                          ('memory', memories, 'memory_id')]:
             for artifact in artifacts:
                 row = asdict(artifact)
                 object_id = row[id_field]
                 item_id = f'{object_id}@v{row["version"]}'
                 row.update(object_id=object_id, canonical_id=object_id,
-                           lane=f'replay:{row["granularity"]}' if lane == 'replay' else lane)
+                           lane=f'replay:{row["granularity"]}' if lane == 'replay' else
+                           f'memory:{row["kind"]}' if lane == 'memory' else lane)
                 if item_id in items and items[item_id] != row:
                     raise ValueError(f'Conflicting derived version: {item_id}')
                 items[item_id] = row

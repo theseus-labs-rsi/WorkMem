@@ -1,5 +1,5 @@
 """Public typed Memory contracts; candidates are proposals, not canonical state."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 from ..derived_models import Granularity
@@ -41,3 +41,41 @@ class MemoryCandidate:
     promotion_state: str
     attributes: dict[str, Any]
     builder_version: str
+
+
+@dataclass(frozen=True, slots=True)
+class CanonicalMemory:
+    memory_id: str
+    kind: MemoryKind
+    statement: str
+    scope: MemoryScope
+    lifecycle: str
+    valid_from: str
+    valid_to: str | None
+    available_from: str
+    support_candidate_ids: tuple[str, ...]
+    contradiction_candidate_ids: tuple[str, ...]
+    evidence_node_ids: tuple[str, ...]
+    version: int
+    supersedes_memory_id: str | None = None
+    attributes: dict[str, Any] = field(default_factory=dict)
+    source_window_ids: tuple[str, ...] = ()
+    explicit: bool = False
+    outcome_verified: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ReconcileDecision:
+    action: str
+    memory_id: str | None
+    statement: str
+    scope: MemoryScope
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReconcileState:
+    versions: tuple[CanonicalMemory, ...]
+    current: tuple[CanonicalMemory, ...]
+    decisions: tuple[ReconcileDecision, ...]
+    candidates: tuple[MemoryCandidate, ...] = ()
