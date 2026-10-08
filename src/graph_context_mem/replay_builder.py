@@ -205,6 +205,7 @@ class ReplayBuilder:
         from itertools import chain
         local_records=self._relation_records(graph_slice,context or {},phase=phase)
         for batch in self._synthesis_batches(graph_slice,chain(records,local_records),phase=phase):
+            allowed = {n for record in batch for n in record.get('evidence_node_ids', record.get('record_node_ids', ()))}
             prompt=render_replay_prompt(graph_slice,batch,phase=phase)
             key=_digest({'window_fingerprint':fingerprint,'phase':phase,'batch':batch})
             path=checkpoint_dir/'synthesis'/(key+'.json')
@@ -212,14 +213,14 @@ class ReplayBuilder:
             try:
                 stored=json.loads(path.read_text())
                 if stored['fingerprint']==key:
-                    validate_replay_payload(stored['payload'],graph_slice)
+                    validate_replay_payload(stored['payload'],graph_slice,allowed_ids=allowed)
                     payload=stored['payload']
             except (OSError,ValueError,KeyError,TypeError): pass
             if payload is None:
                 payload=self._generate(prompt)
-                validate_replay_payload(payload,graph_slice)
+                validate_replay_payload(payload,graph_slice,allowed_ids=allowed)
                 _atomic(path,{'fingerprint':key,'payload':payload})
-            results.extend(validate_replay_payload(payload,graph_slice))
+            results.extend(validate_replay_payload(payload,graph_slice,allowed_ids=allowed))
         return results
 
     def _reduce(self, graph_slice, checkpoint_dir, entries, fingerprint, representatives, context):

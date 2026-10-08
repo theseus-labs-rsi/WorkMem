@@ -192,6 +192,12 @@ def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
 
 
 class GraphIndex:
+    @property
+    def passage_records(self):
+        """Complete record-ID view for incremental reuse; keep legacy .records."""
+        from types import MappingProxyType
+        return MappingProxyType(self._records)
+
     @classmethod
     def build_documents(cls, *, run_id, fingerprint, documents, path, provider,
                         reused_records=None):

@@ -16,12 +16,13 @@ INDEX_PATH = 'indexes/derived-index.json.gz'
 CATALOG_PATH = 'catalog/items.jsonl'
 LANES = {'replay:fine', 'replay:base', 'replay:month', 'replay:quarter', 'project', 'decision',
          'memory:fact', 'memory:procedure', 'memory:preference', 'memory:experience'}
+DRILLDOWN_LANES = {'candidate:fact', 'candidate:procedure', 'candidate:preference', 'candidate:experience'}
 
 class DerivedCatalog:
     def __init__(self, items: Mapping[str, dict[str, Any]]) -> None:
         self.items = {key: dict(value) for key, value in items.items()}
         for item in self.items.values():
-            if item['lane'] not in LANES:
+            if item['lane'] not in LANES | DRILLDOWN_LANES:
                 raise ValueError('Unknown derived lane')
             date.fromisoformat(item['available_from'])
 
@@ -54,19 +55,21 @@ class DerivedCatalog:
                  and (self.items[entry[1]].get('valid_to') is None or self.items[entry[1]]['valid_to'] >= as_of))}
 
     @classmethod
-    def from_artifacts(cls, *, replay_entries=(), projects=(), decisions=(), memories=()):
+    def from_artifacts(cls, *, replay_entries=(), projects=(), decisions=(), memories=(), candidates=()):
         items = {}
         for lane, artifacts, id_field in [('replay', replay_entries, 'entry_id'),
                                           ('project', projects, 'project_id'),
                                           ('decision', decisions, 'decision_id'),
-                                          ('memory', memories, 'memory_id')]:
+                                          ('memory', memories, 'memory_id'),
+                                          ('candidate', candidates, 'candidate_id')]:
             for artifact in artifacts:
                 row = asdict(artifact)
+                if lane == 'candidate': row['version'] = 1
                 object_id = row[id_field]
                 item_id = f'{object_id}@v{row["version"]}'
                 row.update(object_id=object_id, canonical_id=object_id,
                            lane=f'replay:{row["granularity"]}' if lane == 'replay' else
-                           f'memory:{row["kind"]}' if lane == 'memory' else lane)
+                           f'{lane}:{row["kind"]}' if lane in {'memory','candidate'} else lane)
                 if item_id in items and items[item_id] != row:
                     raise ValueError(f'Conflicting derived version: {item_id}')
                 items[item_id] = row

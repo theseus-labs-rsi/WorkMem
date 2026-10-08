@@ -332,9 +332,9 @@ class ConstructionPipeline:
             self._progress(build_id,STAGES[5])
             reused=None
             if parent and not force and parent.provenance.get('signatures',{}).get('embedding')==signatures['embedding']:
-                reused=GraphIndex.load(previous/parent.files['derived_index']).records
+                reused=GraphIndex.load(previous/parent.files['derived_index']).passage_records
             active_ids={e.entry_id for e in active}
-            catalog=DerivedCatalog.from_artifacts(replay_entries=tuple(e for e in history.values() if e.entry_id in active_ids),projects=state.project_versions,decisions=state.decision_versions,memories=memory.versions)
+            catalog=DerivedCatalog.from_artifacts(replay_entries=tuple(e for e in history.values() if e.entry_id in active_ids),projects=state.project_versions,decisions=state.decision_versions,memories=memory.versions,candidates=audit.values())
             from .derived_index import INDEX_PATH, CATALOG_PATH
             if (build/INDEX_PATH).exists() and (build/CATALOG_PATH).exists() and GraphIndex.load(build/INDEX_PATH).fingerprint==identity:
                 manifest=replace(manifest,files={**manifest.files,'derived_index':INDEX_PATH,'derived_catalog':CATALOG_PATH})
@@ -342,6 +342,10 @@ class ConstructionPipeline:
             self._progress(build_id,STAGES[6])
             for item in catalog.items.values():
                 if not set(item.get('evidence_node_ids',()))<=set(self.graph.nodes): raise ValueError('unknown derived evidence')
+                from .windowing import source_available_at
+                if any(not source_available_at(self.graph.nodes[n], item['available_from'])
+                       for n in item.get('evidence_node_ids', ())):
+                    raise ValueError('derived evidence unavailable at claimed cutoff')
             self._progress(build_id,STAGES[7])
             self.store.publish(build,manifest)
             self._progress(build_id,STAGES[7],1,1,'complete')

@@ -124,13 +124,33 @@ def _bounded_prompts(kind, source, entries, budget):
         return
     focus=entries[0].granularity
     target_windows={entry.window_id for entry in entries}
+    # Evolution already persists the attributed current project/decision state.
+    # Pair a bounded, explicitly labeled view of it and the nearest earlier
+    # Replay with EACH target request. Historical records remain complete in
+    # the source ledger/index; no stateless context-only requests are useful.
+    limit=max(16,min(256,budget//32))
+    def context_view(obj, id_key, fields):
+        result={id_key:getattr(obj,id_key),'version':obj.version,
+            'available_from':obj.available_from,'context_only':True}
+        for name in fields:
+            value=getattr(obj,name) or ''
+            result[name]={'text':value[:limit],'total_chars':len(value),'is_excerpt':len(value)>limit}
+        return result
+    context={'project':context_view(source.project,'project_id',('goal','current_state')),
+        'historical_replay_count':len(source.replay_entries)-len(entries),
+        'history_policy':'nearest earlier same-layer Replay plus current Evolution; complete history retained in source artifacts'}
+    earlier=[e for e in source.replay_entries if e.granularity==focus
+        and e.window_id not in target_windows and e.end_date<=min(t.end_date for t in entries)]
+    if earlier:
+        context['previous_replay']=context_view(max(earlier,key=lambda e:(e.end_date,e.entry_id)),
+            'entry_id',('narrative',))
     records=[('project',source.project.project_id,asdict(source.project),
         source.project.window_ids,source.project.evidence_node_ids)]
     records.extend(('decision',d.decision_id,asdict(d),d.window_ids,d.evidence_node_ids) for d in source.decisions)
-    records.extend(('replay',e.entry_id,asdict(e),(e.window_id,),e.evidence_node_ids) for e in source.replay_entries)
+    records.extend(('replay',e.entry_id,asdict(e),(e.window_id,),e.evidence_node_ids) for e in entries)
     for source_type,source_id,fields,windows,evidence in records:
         supports={}
-        for e in source.replay_entries:
+        for e in entries:
             ids=tuple(n for n in e.evidence_node_ids if n in evidence)
             if e.window_id not in windows or not ids: continue
             # A record/window pair is one support attribution, regardless of how
@@ -140,8 +160,9 @@ def _bounded_prompts(kind, source, entries, budget):
         for e,ids in supports.values():
             header={'kind':str(kind),'project_id':source.project.project_id,
                 'granularity':str(focus),'source_type':source_type,'source_id':source_id,
+                'source_version':fields['version'],
                 'window_id':e.window_id,'source_granularity':str(e.granularity),
-                'context_only':e.granularity!=focus or e.window_id not in target_windows}
+                'context_only':False,'supporting_context':context}
             # Localized provenance batches bound large evidence lists too. Each
             # batch gets the complete field text; never clip a support ID or tail.
             batches=[]; batch=[]
@@ -157,7 +178,11 @@ def _bounded_prompts(kind, source, entries, budget):
                     'known_entity_ids':source.known_entity_ids,
                     'verified_outcome_ids':tuple(n for n in batch if n in source.verified_outcome_ids),
                     'reference_time':source.reference_time}
-                values={**fields,**{'input.'+name:value for name,value in inputs.items()}}
+                # The immutable source ID/version above locates complete history.
+                # Do not multiply all old provenance lists over target requests.
+                local_fields={**fields,'evidence_node_ids':batch}
+                if 'window_ids' in local_fields: local_fields['window_ids']=[e.window_id]
+                values={**local_fields,**{'input.'+name:value for name,value in inputs.items()}}
                 yield from _record_prompts({**header,'evidence_node_ids':batch,
                     'provenance_batch':number},values,budget)
 
@@ -201,18 +226,16 @@ def _field_prompts(header, value, budget):
 def _grounded_explicit(row, kind, source, entries, ids):
     if not row['explicit']: return False
     key = 'explicit_preference' if kind == MemoryKind.PREFERENCE else 'explicit'
-    if any(source.evidence_metadata.get(n,{}).get(key) is True for n in ids): return True
+    metadata = [source.evidence_metadata.get(n,{}) for n in ids
+        if not n.startswith('agent-') and source.evidence_metadata.get(n,{}).get('source_role') != 'agent']
+    if any(m.get(key) is True for m in metadata): return True
     quote = row['attributes'].get('explicit_statement')
     # Exact source quotation is required when no trusted extraction metadata exists.
     if not isinstance(quote,str) or not quote.strip() or quote.strip()!=row['statement'].strip(): return False
-    texts=[text for e in entries if set(ids).intersection(e.evidence_node_ids)
-        for text in (e.title,e.narrative,*e.state_changes)]
-    if set(ids).intersection(source.project.evidence_node_ids):
-        texts.extend((source.project.goal,source.project.current_state))
-    for d in source.decisions:
-        if set(ids).intersection(d.evidence_node_ids):
-            texts.extend((d.question,d.discussion,d.decision or ''))
-    return any(quote in text for text in texts)
+    # The caller authenticates source role and exact original-source spans.
+    # Generated Replay/Project/Decision prose cannot establish speaker authority.
+    return any(m.get('source_role') == 'user' and quote in m.get('verified_user_quotes', ())
+        for m in metadata if isinstance(m.get('verified_user_quotes', ()), (tuple, list)))
 
 
 def validate_candidates(payload, kind, source, entries, cutoff):

@@ -72,10 +72,10 @@ def _latest(versions,key,cutoff):
 
 def sketch_project(project):
     """Compact identity and current state, never full historical versions."""
-    return {k:getattr(project,k) for k in ('project_id','name','aliases','goal','current_state','version')}
+    return {k:getattr(project,k) for k in ('project_id','name','aliases','goal','current_state','version','window_ids','evidence_node_ids')}
 
 def sketch_decision(decision):
-    return {k:getattr(decision,k) for k in ('decision_id','project_id','question','status','decision','version')}
+    return {k:getattr(decision,k) for k in ('decision_id','project_id','question','status','decision','version','window_ids','evidence_node_ids')}
 
 def _batches(rows, budget):
     """Pack complete facts within a window/project group; never cut a fact."""
@@ -186,11 +186,45 @@ class EvolutionBuilder:
             output={'projects':[],'decisions':[],'relations':[]}
             for page in pages:
                 for prompt in _bounded_prompts(make_payload(page),self.max_input_chars):
+                    envelope=json.loads(prompt)
                     response=self.generator.generate_json(system=EVOLUTION_SYSTEM,prompt=prompt)
                     if not isinstance(response,dict): raise ValueError('invalid evolution JSON')
+                    # Authenticate every response against its own supplied page,
+                    # before accumulation or any updates expand the allowed map.
+                    local_refs={}
+                    page_projects={p['project_id'] for p in envelope['project_catalog']}
+                    page_decisions={d['decision_id'] for d in envelope['decision_catalog']}
                     for key in output:
                         values=response.get(key,[])
                         if not isinstance(values,list): raise ValueError('invalid evolution array')
+                        for row in values:
+                            if not isinstance(row,dict): raise ValueError('invalid evolution object')
+                            ids=_strings(row,'evidence_node_ids')
+                            if not ids or not set(ids)<=set(envelope['known_evidence']):
+                                raise ValueError('unknown evidence outside response prompt')
+                            if _text(row,'window_id',entry.window_id) not in envelope['known_windows']:
+                                raise ValueError('unknown or future window outside response prompt')
+                            if key=='relations':
+                                if any(_text(row,k) not in envelope['known_windows'] for k in ('from_id','to_id')):
+                                    raise ValueError('unknown or future window outside response prompt')
+                                continue
+                            existing=_text(row,'existing_id')
+                            if existing and existing not in (page_projects if key=='projects' else page_decisions):
+                                raise ValueError('unknown existing ID outside response prompt')
+                            if key=='projects':
+                                ref=_text(row,'local_ref')
+                                if ref:
+                                    if ref in local_refs: raise ValueError('duplicate response-local project reference')
+                                    local_refs[ref]=existing or stable_id('project',ids[0],_text(row,'name'))
+                            else:
+                                ref=_text(row,'project_ref')
+                                pid=_text(row,'project_id')
+                                if ref:
+                                    if ref not in local_refs: raise ValueError('unknown response-local project reference')
+                                    if pid and pid!=local_refs[ref]: raise ValueError('conflicting project reference')
+                                    row['project_id']=local_refs[ref]
+                                elif pid and pid not in page_projects:
+                                    raise ValueError('unknown project ID outside response prompt')
                         output[key].extend(values)
             if not isinstance(output,dict): raise ValueError('invalid evolution JSON')
             for kind in ('projects','decisions','relations'):
@@ -248,6 +282,16 @@ class EvolutionBuilder:
                             (wid,),ids,entry.available_from,None,entry.available_from,1)
                         if new not in dh: dh.append(new)
                         decisions[did]=new
+                        if pid:
+                            project=projects[pid]
+                            linked=replace(project,
+                                decision_thread_ids=ordered_union(project.decision_thread_ids,(did,)),
+                                window_ids=ordered_union(project.window_ids,new.window_ids),
+                                evidence_node_ids=ordered_union(project.evidence_node_ids,new.evidence_node_ids),
+                                available_from=max(project.available_from,new.available_from))
+                            if linked!=project:
+                                linked=replace(linked,version=project.version+1)
+                                ph.append(linked); projects[pid]=linked
         cutoff=max((e.end_date for e in rows),default='9999-12-31')
         visible_projects=_latest(ph,'project_id',cutoff)
         visible_decisions=_latest(dh,'decision_id',cutoff)

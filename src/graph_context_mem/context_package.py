@@ -69,11 +69,19 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
     for lane in memory_lanes: ordered.extend(lane_matches[lane][1:])
     for match in ordered:
         key='memory' if match.lane.startswith('memory:') else 'replay' if match.lane.startswith('replay:') else 'projects' if match.lane=='project' else 'decisions'
-        entry={'item_id':match.item_id,'lane':match.lane,'evidence_node_ids':list(match.evidence_node_ids),
+        evidence=tuple(reversed(match.evidence_node_ids)) if match.item.get('contradiction_candidate_ids') else match.evidence_node_ids
+        entry={'item_id':match.item_id,'lane':match.lane,'evidence_node_ids':list(evidence),
             'scope_uncertain':match.scope_uncertain,
             'handle':{'tool':'get_evolution_object','object_id':match.version_id,'reference_time':reference_time}}
         if 'available_from' in match.item:
             entry['available_from'] = match.item['available_from']
+        if key=='memory':
+            entry['lifecycle']=match.item.get('lifecycle','active')
+            contradictions=match.item.get('contradiction_candidate_ids',())
+            if contradictions:
+                entry['contradiction_count']=len(contradictions)
+                entry['contradictions']=[{'tool':'get_evolution_object','object_id':cid+'@v1',
+                    'reference_time':reference_time} for cid in contradictions[:2]]
         windows = match.item.get('source_window_ids', match.item.get('window_ids',
             [match.item['window_id']] if match.item.get('window_id') else []))
         if windows or any(key in match.item for key in ('source_window_ids', 'window_ids', 'window_id')):
@@ -97,7 +105,7 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
                 # representatives are complete IDs with explicit omissions.
                 entry['evidence_node_count']=len(match.evidence_node_ids)
                 for count in (3,1):
-                    entry['evidence_node_ids']=list(match.evidence_node_ids[:count])
+                    entry['evidence_node_ids']=list(evidence[:count])
                     entry['evidence_omitted_count']=len(match.evidence_node_ids)-len(entry['evidence_node_ids'])
                     cost=len(_json(entry))+1
                     if cost<=remaining: break
@@ -128,7 +136,8 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
         payload['evidence'].sort(key=builder._chronological_key)
     # Coverage/diagnostics consume only remaining budget, recursively bounded
     # through complete serialization rather than source string estimates.
-    for field,value in [('coverage',coverage),('uncertainties',[{'item_id':key,'reason':'unknown scope dimension'} for key in coverage.get('uncertain_scope_ids',())]),
+    conflicts=[{'item_id':e['item_id'],'reason':'conflicting claims'} for e in payload['memory'] if e.get('contradiction_count')]
+    for field,value in [('coverage',coverage),('uncertainties',conflicts+[{'item_id':key,'reason':'unknown scope dimension'} for key in coverage.get('uncertain_scope_ids',())]),
                          ('search_plan',{'direct_fine_search':plan.direct_fine_search,'lane_budgets':[asdict(b) for b in plan.lane_budgets]})]:
         previous=payload[field]; payload[field]=value
         if not fits(): payload[field]=previous; payload['truncated']=True

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import defaultdict
-import heapq
 from typing import Iterable, Mapping, Sequence
 
 from .index import GraphIndex, SearchHit
@@ -165,75 +164,13 @@ class HybridRetriever:
         end_date: str | None = None,
         node_types: set[str] | frozenset[str] | None = None,
     ) -> tuple[ExpansionPath, ...]:
-        if hops <= 0 or max_neighbors <= 0:
-            return ()
-        if hops > 2:
-            raise ValueError("hops must not exceed 2")
-        initial = {
-            node_id: float(seed_scores.get(node_id, seed_score))
-            if seed_scores
-            else seed_score
-            for node_id in set(seed_node_ids)
-        }
-        queue = [
-            (-score, node_id, node_id, 0, (node_id,))
-            for node_id, score in initial.items()
-        ]
-        heapq.heapify(queue)
-        best_node_score = dict(initial)
-        paths: list[ExpansionPath] = []
-        while queue and len(paths) < max_neighbors:
-            negative_score, seed_id, current_id, current_hop, visited = heapq.heappop(
-                queue
-            )
-            if current_hop >= hops:
-                continue
-            for neighbor_id, edge in self._adjacency.get(current_id, ()):
-                if neighbor_id in visited:
-                    continue
-                if relation_types and edge.relation_type not in relation_types:
-                    continue
-                if edge.graph_date and not date_allowed(
-                    edge.graph_date, start_date, end_date
-                ):
-                    continue
-                node = self.graph.nodes.get(neighbor_id)
-                if node is None or (
-                    node_types and node.node_type not in node_types
-                ):
-                    continue
-                if not date_allowed(node.graph_date, start_date, end_date):
-                    continue
-                score = (
-                    -negative_score
-                    * 0.6
-                    * RELATION_WEIGHTS.get(edge.relation_type, 0.7)
-                )
-                if score <= best_node_score.get(neighbor_id, -1.0):
-                    continue
-                best_node_score[neighbor_id] = score
-                hop = current_hop + 1
-                paths.append(
-                    ExpansionPath(
-                        seed_id,
-                        current_id,
-                        edge.edge_id,
-                        edge.relation_type,
-                        neighbor_id,
-                        hop,
-                        score,
-                    )
-                )
-                if hop < hops:
-                    heapq.heappush(
-                        queue,
-                        (-score, seed_id, neighbor_id, hop, (*visited, neighbor_id)),
-                    )
-                if len(paths) >= max_neighbors:
-                    break
-        return tuple(
-            sorted(paths, key=lambda item: (-item.score, item.edge_id, item.to_node_id))
-        )
+        # Legacy imports use the same implementation as the public retriever.
+        # Import lazily because best_first subclasses this compatibility base.
+        from .best_first import HybridRetriever
+        return HybridRetriever.expand_nodes(self,seed_node_ids,hops=hops,
+            max_neighbors=max_neighbors,relation_types=relation_types,
+            seed_score=seed_score,seed_scores=seed_scores,start_date=start_date,
+            end_date=end_date,node_types=node_types)
 
     def search(
         self, request: SearchRequest, query_vector: Sequence[float]

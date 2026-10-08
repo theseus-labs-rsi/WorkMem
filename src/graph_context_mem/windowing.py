@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+import math
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 
@@ -24,6 +25,25 @@ def _date(value: str) -> date:
 
 def _id(*parts: str) -> str:
     return hashlib.sha256('\0'.join(parts).encode()).hexdigest()
+
+
+def source_available_date(node: GraphNode) -> date | None:
+    """Earliest safe source date: every independently supplied clock must pass."""
+    if not node.graph_date or not node.graph_date.strip():
+        return None
+    days = [_date(node.graph_date)]
+    for key in ('event_time_ms', 'timestamp_ms'):
+        value = node.raw.get(key)
+        if value is None: continue
+        if type(value) not in (int, float) or not math.isfinite(value): return None
+        try: days.append(datetime.fromtimestamp(value / 1000, LOCAL).date())
+        except (ValueError, OverflowError, OSError): return None
+    return max(days)
+
+
+def source_available_at(node: GraphNode, cutoff: str) -> bool:
+    day = source_available_date(node)
+    return day is not None and day <= _date(cutoff)
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,7 +70,7 @@ class WindowPlanner:
         start, end = _date(start_date), _date(end_date)
         if start > end:
             raise ValueError('start_date must not exceed end_date')
-        dated = {key: _date(node.graph_date) for key, node in graph.nodes.items() if node.graph_date and node.graph_date.strip()}
+        dated = {key: day for key, node in graph.nodes.items() if (day := source_available_date(node)) is not None}
         self.diagnostics = {'undated_node_count': len(graph.nodes) - len(dated)}
 
         def members(a: date, b: date) -> tuple[str, ...]:
@@ -139,7 +159,9 @@ def slice_graph(graph: GraphData, window: WindowSpec) -> GraphSlice:
     start,end = _date(window.start_date),_date(window.end_date)
     if start > end:
         raise ValueError('Invalid window bounds')
-    nodes = tuple(n for _,n in sorted(graph.nodes.items()) if n.graph_date and n.graph_date.strip() and start <= _date(n.graph_date) <= end and n.node_id in window.node_ids)
+    nodes = tuple(n for _,n in sorted(graph.nodes.items()) if n.node_id in window.node_ids
+        and (day := source_available_date(n)) is not None and start <= day <= end
+        and source_available_at(n, window.available_from))
     selected = {n.node_id for n in nodes}
     edges = []
     for _,edge in sorted(graph.edges.items()):

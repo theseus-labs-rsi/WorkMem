@@ -156,16 +156,16 @@ class GraphContextService:
 
     @staticmethod
     def _record_allowed(node: GraphNode, cutoff: str) -> bool:
-        if not node.graph_date or not node.graph_date.strip() or node.graph_date > cutoff:
-            return False
-        # Graph construction dates and event dates are independent gates.
-        for key in ('event_time_ms', 'timestamp_ms'):
-            timestamp = node.raw.get(key)
-            if isinstance(timestamp, (int, float)):
-                day = datetime.fromtimestamp(timestamp / 1000, timezone(timedelta(hours=8))).date().isoformat()
-                if day > cutoff:
-                    return False
-        return True
+        from .windowing import source_available_at
+        return source_available_at(node, cutoff)
+
+    def _grounded_catalog(self):
+        """Also gate legacy catalogs built before construction provenance checks."""
+        from .windowing import source_available_date
+        dates={key:source_available_date(node) for key,node in self.graph.nodes.items()}
+        return DerivedCatalog({key:item for key,item in self.catalog.items.items()
+            if all(dates.get(n) is not None and dates[n].isoformat()<=item['available_from']
+                   for n in item.get('evidence_node_ids',()))})
 
     def _graph_at(self, cutoff: str | None, *, topology_only: bool = False) -> GraphData:
         if cutoff is None:
@@ -258,7 +258,7 @@ class GraphContextService:
             memory_kinds=tuple(MemoryKind(kind) for kind in memory_kinds or ()))
         # An empty public index supplies the same unified path for legacy builds.
         derived_index = self.derived_index or GraphIndex(run_id=graph.run_id, fingerprint='', records={})
-        result = UnifiedRetriever(derived_index=derived_index, catalog=self.catalog,
+        result = UnifiedRetriever(derived_index=derived_index, catalog=self._grounded_catalog(),
             provider=self.embedding_provider, raw_retriever=HybridRetriever(self.index, graph)).search(request)
         return result.context_package.to_dict()
 
@@ -266,7 +266,7 @@ class GraphContextService:
                       reference_time: str | None = None, top_k: int = 8) -> dict[str, Any]:
         cutoff = self._cutoff(reference_time) or date.today().isoformat()
         derived_index = self.derived_index or GraphIndex(run_id=self.graph.run_id, fingerprint='', records={})
-        result = UnifiedRetriever(derived_index=derived_index, catalog=self.catalog,
+        result = UnifiedRetriever(derived_index=derived_index, catalog=self._grounded_catalog(),
             provider=self.embedding_provider).search(UnifiedSearchRequest(query=query, reference_time=cutoff,
                 memory_kinds=tuple(MemoryKind(kind) for kind in memory_kinds or ()), top_k=top_k))
         memory = [{**row, **_memory_card_metadata(self.catalog.get(row['handle']['object_id']))}
@@ -279,7 +279,7 @@ class GraphContextService:
         if offset < 0 or not 1 <= max_chars <= 50_000:
             raise ValueError('offset must be nonnegative and max_chars between 1 and 50000')
         cutoff = self._cutoff(reference_time) or date.today().isoformat()
-        allowed = {key: item for key, item in self.catalog.items.items()
+        allowed = {key: item for key, item in self._grounded_catalog().items.items()
                    if item['available_from'] <= cutoff and item['lane'].startswith('replay:') == replay}
         if identifier in self.catalog.items:
             if identifier not in allowed:
