@@ -74,6 +74,20 @@ def sketch_project(project):
 def sketch_decision(decision):
     return {k:getattr(decision,k) for k in ('decision_id','project_id','question','status','decision','version')}
 
+def _batches(rows, budget):
+    """Pack complete facts within a window/project group; never cut a fact."""
+    batch=[]
+    size=0
+    for row in rows:
+        cost=len(json.dumps(asdict(row),ensure_ascii=False,separators=(',',':')))+1
+        key=(row.window_id,row.project_ids)
+        if batch and (key!=(batch[0].window_id,batch[0].project_ids) or size+cost>budget):
+            yield batch
+            batch=[]; size=0
+        if cost>budget: raise ValueError('evolution input budget exceeded; split oversized Replay entry')
+        batch.append(row); size+=cost
+    if batch: yield batch
+
 class EvolutionBuilder:
     def __init__(self,generator:TextGenerator, *, max_input_chars=32000):
         self.generator=generator
@@ -87,7 +101,9 @@ class EvolutionBuilder:
         relations=list(previous.semantic_relations)
         rank={'fine':0,'base':1,'month':2,'quarter':3}
         rows=sorted(entries,key=lambda e:(e.end_date,rank[str(e.granularity)],e.window_id,e.entry_id))
-        for entry in rows:
+        for batch in _batches(rows,max(1,self.max_input_chars-4000)):
+            entry=replace(batch[0],evidence_node_ids=ordered_union(*(e.evidence_node_ids for e in batch)),
+                decision_thread_ids=ordered_union(*(e.decision_thread_ids for e in batch)))
             cutoff=entry.end_date
             if entry.available_from > cutoff: raise ValueError('future entry availability')
             eligible=[e for e in rows if e.end_date<=cutoff and e.available_from<=cutoff]
@@ -95,21 +111,51 @@ class EvolutionBuilder:
             evidence={n for e in eligible for n in e.evidence_node_ids}
             projects=_latest(ph,'project_id',cutoff)
             decisions=_latest(dh,'decision_id',cutoff)
-            # Prior version provenance makes incremental replay eligible without resupplying old entries.
-            for v in (*projects.values(),*decisions.values()):
-                windows.update(v.window_ids); evidence.update(v.evidence_node_ids)
+            text=' '.join(e.title+' '+e.narrative for e in batch)
             relevant={p.project_id for p in projects.values() if p.project_id in entry.project_ids
-                or set(p.evidence_node_ids).intersection(entry.evidence_node_ids)}
-            payload={'entry':asdict(entry),'project_catalog':[
-                {'project_id':p.project_id,'name':p.name,'aliases':p.aliases} for p in projects.values()],
-                'decision_catalog':[{'decision_id':d.decision_id,'project_id':d.project_id,'question':d.question} for d in decisions.values()],
-                'previous_projects':[sketch_project(p) for p in projects.values() if p.project_id in relevant],
-                'previous_decisions':[sketch_decision(d) for d in decisions.values() if d.project_id in relevant or d.decision_id in entry.decision_thread_ids],
-                'topology':[asdict(r) for r in window_relations if r.from_id in windows and r.to_id in windows],
-                'known_windows':sorted(windows),'known_evidence':sorted(evidence)}
-            prompt=json.dumps(payload,ensure_ascii=False,separators=(',',':'))
-            if len(prompt)>self.max_input_chars: raise ValueError('evolution input budget exceeded; split evidence into bounded Replay entries')
-            output=self.generator.generate_json(system=EVOLUTION_SYSTEM,prompt=prompt)
+                or set(p.evidence_node_ids).intersection(entry.evidence_node_ids)
+                or any(len(label)>3 and label in text for label in (p.name,*p.aliases))}
+            selected_projects=[p for p in projects.values() if p.project_id in relevant]
+            selected_decisions=[d for d in decisions.values() if d.project_id in relevant or d.decision_id in entry.decision_thread_ids
+                or set(d.evidence_node_ids).intersection(entry.evidence_node_ids)]
+            # Scope prompt provenance to candidate identities plus related topology,
+            # but validate output against all known eligible evidence/windows below.
+            candidate_windows={entry.window_id}
+            for v in (*selected_projects,*selected_decisions): candidate_windows.update(v.window_ids)
+            candidate_windows.update(r.to_id for r in window_relations if r.from_id==entry.window_id and r.to_id in windows)
+            candidate_evidence={n for e in eligible if e.window_id in candidate_windows for n in e.evidence_node_ids}
+            for v in (*selected_projects,*selected_decisions):
+                windows.update(v.window_ids); evidence.update(v.evidence_node_ids); candidate_evidence.update(v.evidence_node_ids)
+            def make_payload(candidates):
+                ps=[v for v in candidates if isinstance(v,ProjectEvolution)]
+                ds=[v for v in candidates if isinstance(v,DecisionThread)]
+                ws={entry.window_id}; ns=set(entry.evidence_node_ids)
+                for v in candidates: ws.update(v.window_ids); ns.update(v.evidence_node_ids)
+                return {'entries':[asdict(e) for e in batch],
+                    'project_catalog':[sketch_project(p) for p in ps],
+                    'decision_catalog':[sketch_decision(d) for d in ds],
+                    'topology':[asdict(r) for r in window_relations if r.from_id in ws and r.to_id in ws],
+                    'known_windows':sorted(ws),'known_evidence':sorted(ns)}
+            def encode(candidates):
+                return json.dumps(make_payload(candidates),ensure_ascii=False,separators=(',',':'))
+            pages=[]; page=[]
+            for candidate in (*selected_projects,*selected_decisions):
+                if len(encode([*page,candidate]))>self.max_input_chars:
+                    if page: pages.append(page); page=[]
+                    if len(encode([candidate]))>self.max_input_chars:
+                        raise ValueError('evolution input budget exceeded for one candidate; compact upstream facts')
+                page.append(candidate)
+            pages.append(page)
+            output={'projects':[],'decisions':[],'relations':[]}
+            for page in pages:
+                prompt=encode(page)
+                if len(prompt)>self.max_input_chars: raise ValueError('evolution input budget exceeded')
+                response=self.generator.generate_json(system=EVOLUTION_SYSTEM,prompt=prompt)
+                if not isinstance(response,dict): raise ValueError('invalid evolution JSON')
+                for key in output:
+                    values=response.get(key,[])
+                    if not isinstance(values,list): raise ValueError('invalid evolution array')
+                    output[key].extend(values)
             if not isinstance(output,dict): raise ValueError('invalid evolution JSON')
             for kind in ('projects','decisions','relations'):
                 proposed=output.get(kind,[])
