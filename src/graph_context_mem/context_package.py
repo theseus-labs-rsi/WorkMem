@@ -76,7 +76,7 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
             entry['available_from'] = match.item['available_from']
         windows = match.item.get('source_window_ids', match.item.get('window_ids',
             [match.item['window_id']] if match.item.get('window_id') else []))
-        if windows:
+        if windows or any(key in match.item for key in ('source_window_ids', 'window_ids', 'window_id')):
             entry['source_window_ids'] = list(windows[:4])
             if len(windows) > 4:
                 entry['source_window_count'] = len(windows)
