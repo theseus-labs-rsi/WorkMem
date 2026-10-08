@@ -116,11 +116,14 @@ class ContextPackageBuilder:
         self, result: RetrievalResult
     ) -> list[tuple[str, int, float, int]]:
         candidates: dict[str, tuple[int, float, int]] = {}
+        direct_offsets: dict[str, int] = {}
         for match_rank, match in enumerate(result.matches, start=1):
             for node_id in match.evidence_node_ids:
                 direct = match.kind == "g1" and node_id == match.item_id
                 score = match.final_score * (1.0 if direct else 0.8)
                 offset = match.match_offset if direct else 0
+                if direct:
+                    direct_offsets.setdefault(node_id, offset)
                 current = candidates.get(node_id)
                 if current is None or score > current[1]:
                     candidates[node_id] = (match_rank, score, offset)
@@ -130,7 +133,7 @@ class ContextPackageBuilder:
             if current is None or path.score > current[1]:
                 candidates[path.to_node_id] = (rank, path.score, 0)
         return [
-            (node_id, rank, score, offset)
+            (node_id, rank, score, direct_offsets.get(node_id, offset))
             for node_id, (rank, score, offset) in sorted(
                 candidates.items(),
                 key=lambda item: (-item[1][1], item[1][0], item[0]),
