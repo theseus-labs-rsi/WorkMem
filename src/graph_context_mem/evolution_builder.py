@@ -1,0 +1,175 @@
+"""Cutoff-safe, evidence-backed reconstruction with immutable version history."""
+from dataclasses import dataclass, replace, asdict
+import hashlib
+import json
+from typing import Sequence
+from .derived_models import ReplayEntry, ProjectEvolution, DecisionThread, WindowRelation
+from .generation import TextGenerator
+from .prompts import EVOLUTION_SYSTEM
+
+STATUSES = {'open', 'decided', 'implemented', 'revised', 'rejected', 'superseded'}
+
+def ordered_union(*values):
+    return tuple(dict.fromkeys(x for group in values for x in group))
+
+def stable_id(kind, anchor, name):
+    return kind + '-' + hashlib.sha256(json.dumps([anchor,name],ensure_ascii=False).encode()).hexdigest()[:24]
+
+@dataclass(frozen=True, slots=True)
+class DecisionUpdate:
+    window_id: str
+    evidence_node_ids: tuple[str, ...]
+    available_from: str
+    status: str
+    options: tuple[str, ...] = ()
+    discussion: str = ''
+    decision: str | None = None
+    execution: str | None = None
+    outcome: str | None = None
+
+def next_decision_version(previous, update):
+    if update.status not in STATUSES:
+        raise ValueError('invalid decision status')
+    candidate=replace(previous, options=ordered_union(previous.options,update.options),
+        discussion=update.discussion or previous.discussion,
+        decision=update.decision if update.decision is not None else previous.decision,
+        execution=update.execution if update.execution is not None else previous.execution,
+        outcome=update.outcome if update.outcome is not None else previous.outcome,
+        status=update.status,window_ids=ordered_union(previous.window_ids,(update.window_id,)),
+        evidence_node_ids=ordered_union(previous.evidence_node_ids,update.evidence_node_ids),
+        available_from=max(previous.available_from,update.available_from))
+    return previous if candidate == previous else replace(candidate,version=previous.version+1)
+
+@dataclass(frozen=True, slots=True)
+class EvolutionState:
+    projects: tuple[ProjectEvolution, ...] = ()
+    decisions: tuple[DecisionThread, ...] = ()
+    semantic_relations: tuple[WindowRelation, ...] = ()
+    project_versions: tuple[ProjectEvolution, ...] = ()
+    decision_versions: tuple[DecisionThread, ...] = ()
+
+def _text(row,key,default='',nullable=False):
+    value=row.get(key,default)
+    if nullable and value is None: return None
+    if not isinstance(value,str): raise ValueError('invalid string: '+key)
+    return value
+
+def _strings(row,key):
+    value=row.get(key,[])
+    if not isinstance(value,list) or any(not isinstance(x,str) or not x for x in value):
+        raise ValueError('invalid string array: '+key)
+    return tuple(dict.fromkeys(value))
+
+def _latest(versions,key,cutoff):
+    result={}
+    for v in versions:
+        if v.available_from <= cutoff and (getattr(v,key) not in result or result[getattr(v,key)].version < v.version):
+            result[getattr(v,key)]=v
+    return result
+
+def sketch_project(project):
+    """Compact identity and current state, never full historical versions."""
+    return {k:getattr(project,k) for k in ('project_id','name','aliases','goal','current_state','version')}
+
+def sketch_decision(decision):
+    return {k:getattr(decision,k) for k in ('decision_id','project_id','question','status','decision','version')}
+
+class EvolutionBuilder:
+    def __init__(self,generator:TextGenerator, *, max_input_chars=32000):
+        self.generator=generator
+        self.max_input_chars=max_input_chars
+
+    def replay(self,entries:Sequence[ReplayEntry],previous:EvolutionState|None=None,
+               window_relations:Sequence[WindowRelation]=()):
+        previous=previous or EvolutionState()
+        ph=list(previous.project_versions or previous.projects)
+        dh=list(previous.decision_versions or previous.decisions)
+        relations=list(previous.semantic_relations)
+        rank={'fine':0,'base':1,'month':2,'quarter':3}
+        rows=sorted(entries,key=lambda e:(e.end_date,rank[str(e.granularity)],e.window_id,e.entry_id))
+        for entry in rows:
+            cutoff=entry.end_date
+            if entry.available_from > cutoff: raise ValueError('future entry availability')
+            eligible=[e for e in rows if e.end_date<=cutoff and e.available_from<=cutoff]
+            windows={e.window_id for e in eligible}
+            evidence={n for e in eligible for n in e.evidence_node_ids}
+            projects=_latest(ph,'project_id',cutoff)
+            decisions=_latest(dh,'decision_id',cutoff)
+            # Prior version provenance makes incremental replay eligible without resupplying old entries.
+            for v in (*projects.values(),*decisions.values()):
+                windows.update(v.window_ids); evidence.update(v.evidence_node_ids)
+            relevant={p.project_id for p in projects.values() if p.project_id in entry.project_ids
+                or set(p.evidence_node_ids).intersection(entry.evidence_node_ids)}
+            payload={'entry':asdict(entry),'project_catalog':[
+                {'project_id':p.project_id,'name':p.name,'aliases':p.aliases} for p in projects.values()],
+                'decision_catalog':[{'decision_id':d.decision_id,'project_id':d.project_id,'question':d.question} for d in decisions.values()],
+                'previous_projects':[sketch_project(p) for p in projects.values() if p.project_id in relevant],
+                'previous_decisions':[sketch_decision(d) for d in decisions.values() if d.project_id in relevant or d.decision_id in entry.decision_thread_ids],
+                'topology':[asdict(r) for r in window_relations if r.from_id in windows and r.to_id in windows],
+                'known_windows':sorted(windows),'known_evidence':sorted(evidence)}
+            prompt=json.dumps(payload,ensure_ascii=False,separators=(',',':'))
+            if len(prompt)>self.max_input_chars: raise ValueError('evolution input budget exceeded; split evidence into bounded Replay entries')
+            output=self.generator.generate_json(system=EVOLUTION_SYSTEM,prompt=prompt)
+            if not isinstance(output,dict): raise ValueError('invalid evolution JSON')
+            for kind in ('projects','decisions','relations'):
+                proposed=output.get(kind,[])
+                if not isinstance(proposed,list): raise ValueError('invalid evolution array')
+                for row in proposed:
+                    if not isinstance(row,dict): raise ValueError('invalid evolution object')
+                    ids=_strings(row,'evidence_node_ids')
+                    if not ids: raise ValueError('evidence required')
+                    if not set(ids)<=evidence: raise ValueError('unknown evidence')
+                    wid=_text(row,'window_id',entry.window_id)
+                    if wid not in windows: raise ValueError('unknown or future window')
+                    for key in ('available_from','valid_from'):
+                        if key in row and row[key]!=entry.available_from: raise ValueError('model cannot assign time')
+                    if kind=='relations':
+                        source=_text(row,'from_id'); target=_text(row,'to_id'); rel=_text(row,'relation_type')
+                        if source not in windows or target not in windows: raise ValueError('unknown or future window')
+                        if rel not in {'revises','supports','contradicts','continues','resolves','depends_on'}: raise ValueError('invalid semantic relation')
+                        relation=WindowRelation(stable_id('relation',source,[target,rel,ids]),rel,source,target,'evolution',ids)
+                        if relation not in relations: relations.append(relation)
+                        continue
+                    existing=_text(row,'existing_id')
+                    if kind=='projects':
+                        old=projects.get(existing)
+                        if existing and old is None: raise ValueError('unknown project ID')
+                        name=_text(row,'name',old.name if old else '')
+                        if not name: raise ValueError('project name required')
+                        pid=existing or stable_id('project',ids[0],name)
+                        old=old or projects.get(pid)
+                        new=ProjectEvolution(pid,name,ordered_union(old.aliases if old else (),_strings(row,'aliases')),
+                            _text(row,'goal',old.goal if old else ''),_text(row,'current_state',old.current_state if old else ''),
+                            ordered_union(old.actor_ids if old else (),_strings(row,'actor_ids')),
+                            ordered_union(old.task_ids if old else (),_strings(row,'task_ids')),
+                            ordered_union(old.window_ids if old else (),(wid,)),old.decision_thread_ids if old else (),
+                            ordered_union(old.evidence_node_ids if old else (),ids),old.valid_from if old else entry.available_from,
+                            None,max(old.available_from if old else '',entry.available_from),old.version if old else 1)
+                        if old and new!=old: new=replace(new,version=old.version+1)
+                        if new not in ph: ph.append(new)
+                        projects[pid]=new
+                    else:
+                        old=decisions.get(existing)
+                        if existing and old is None: raise ValueError('unknown decision ID')
+                        question=_text(row,'question',old.question if old else '')
+                        if not question: raise ValueError('decision question required')
+                        pid=_text(row,'project_id',old.project_id if old else '')
+                        if pid and pid not in projects: raise ValueError('unknown project ID')
+                        did=existing or stable_id('decision',ids[0],[pid,question])
+                        old=old or decisions.get(did)
+                        status=_text(row,'status')
+                        if status not in STATUSES: raise ValueError('invalid decision status')
+                        update=DecisionUpdate(wid,ids,entry.available_from,status,_strings(row,'options'),_text(row,'discussion'),
+                            *(_text(row,k,None,True) for k in ('decision','execution','outcome')))
+                        if old: new=next_decision_version(old,update)
+                        else: new=DecisionThread(did,pid,question,update.options,update.discussion,update.decision,update.execution,update.outcome,status,
+                            (wid,),ids,entry.available_from,None,entry.available_from,1)
+                        if new not in dh: dh.append(new)
+                        decisions[did]=new
+        cutoff=max((e.end_date for e in rows),default='9999-12-31')
+        visible_projects=_latest(ph,'project_id',cutoff)
+        visible_decisions=_latest(dh,'decision_id',cutoff)
+        visible_windows={e.window_id for e in rows if e.end_date<=cutoff and e.available_from<=cutoff}
+        for v in (*visible_projects.values(),*visible_decisions.values()): visible_windows.update(v.window_ids)
+        return EvolutionState(tuple(_latest(ph,'project_id',cutoff).values()),tuple(_latest(dh,'decision_id',cutoff).values()),
+            tuple(r for r in relations if r.from_id in visible_windows and r.to_id in visible_windows),tuple(ph),tuple(dh))
