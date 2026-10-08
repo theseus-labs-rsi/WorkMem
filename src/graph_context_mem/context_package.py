@@ -22,6 +22,26 @@ def _raw_node_text(node: Any) -> str:
     )
 
 
+def memory_card_metadata(item: dict[str, Any]) -> dict[str, Any]:
+    """Bound scope representatives before packaging; immutable scope stays drillable."""
+    from .memory.models import MemoryScope
+    lane = item.get('lane', '')
+    if not lane.startswith(('memory:', 'candidate:')):
+        return {}
+    scope = {}; omitted = {}
+    for field in MemoryScope.__dataclass_fields__:
+        values = item.get('scope', {}).get(field, ())
+        if not values: continue
+        representatives = []
+        for value in values[:4]:
+            candidate = {**scope, field: [*representatives, value]}
+            if len(json.dumps(candidate, ensure_ascii=False)) > 400: break
+            representatives.append(value)
+        if representatives: scope[field] = representatives
+        if len(values) > len(representatives): omitted[field] = len(values) - len(representatives)
+    return {'memory_kind': lane.split(':', 1)[1], 'scope': scope, 'scope_omitted_count': omitted}
+
+
 @dataclass(frozen=True, slots=True)
 class ContextPackage:
     payload: dict[str, Any]
@@ -49,8 +69,10 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
         'task_profile':asdict(profile),'search_plan':{'direct_fine_search':plan.direct_fine_search},
         'coverage':{},'memory':[],'projects':[],'decisions':[],'replay':[],
         'evidence':[],'uncertainties':[], 'continuation':{'tool':'query_workspace','query':query,'reference_time':reference_time,
-            'start_date':profile.start_date,'end_date':profile.end_date,
+        'start_date':profile.start_date,'end_date':profile.end_date,
             'memory_kinds':list(profile.requested_memory_kinds)},'truncated':False}
+    candidate_lanes=[lane for lane in lane_matches if lane.startswith('candidate:')]
+    if candidate_lanes: payload['candidates']=[]
     def fits(): return len(_json(payload))<=max_chars
     if not fits():
         minimum=len(_json(payload))
@@ -67,14 +89,19 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
     for lane,matches in lane_matches.items():
         if lane.startswith('replay:'): ordered.extend(matches)
     for lane in memory_lanes: ordered.extend(lane_matches[lane][1:])
+    for lane in candidate_lanes: ordered.extend(lane_matches[lane][:3])
     for match in ordered:
-        key='memory' if match.lane.startswith('memory:') else 'replay' if match.lane.startswith('replay:') else 'projects' if match.lane=='project' else 'decisions'
+        key='candidates' if match.lane.startswith('candidate:') else 'memory' if match.lane.startswith('memory:') else 'replay' if match.lane.startswith('replay:') else 'projects' if match.lane=='project' else 'decisions'
         evidence=tuple(reversed(match.evidence_node_ids)) if match.item.get('contradiction_candidate_ids') else match.evidence_node_ids
         entry={'item_id':match.item_id,'lane':match.lane,'evidence_node_ids':list(evidence),
             'scope_uncertain':match.scope_uncertain,
             'handle':{'tool':'get_evolution_object','object_id':match.version_id,'reference_time':reference_time}}
         if 'available_from' in match.item:
             entry['available_from'] = match.item['available_from']
+        if key=='candidates':
+            entry.update(memory_card_metadata(match.item))
+            entry.update(use_scope='current_task',globally_promoted=False,
+                promotion_state=match.item.get('promotion_state','task_local'),uncertainty='unpromoted candidate')
         if key=='memory':
             entry['lifecycle']=match.item.get('lifecycle','active')
             contradictions=match.item.get('contradiction_candidate_ids',())
@@ -137,6 +164,7 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
     # Coverage/diagnostics consume only remaining budget, recursively bounded
     # through complete serialization rather than source string estimates.
     conflicts=[{'item_id':e['item_id'],'reason':'conflicting claims'} for e in payload['memory'] if e.get('contradiction_count')]
+    conflicts.extend({'item_id':e['item_id'],'reason':'unpromoted candidate'} for e in payload.get('candidates',[]))
     for field,value in [('coverage',coverage),('uncertainties',conflicts+[{'item_id':key,'reason':'unknown scope dimension'} for key in coverage.get('uncertain_scope_ids',())]),
                          ('search_plan',{'direct_fine_search':plan.direct_fine_search,'lane_budgets':[asdict(b) for b in plan.lane_budgets]})]:
         previous=payload[field]; payload[field]=value

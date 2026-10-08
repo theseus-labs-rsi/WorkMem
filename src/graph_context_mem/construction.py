@@ -13,7 +13,7 @@ from .derived_models import BuildManifest, Granularity, ReplayEntry, ProjectEvol
 from .derived_index import DerivedCatalog, build_derived_index
 from .evolution_builder import EvolutionState
 from .index import GraphIndex
-from .memory.base import MemoryBuilderInput
+from .memory.base import MemoryBuilderInput, CANDIDATE_CONTRACT_VERSION
 from .memory.models import MemoryCandidate
 from .memory.reconciler import current_view
 from .memory.store import MemoryStore
@@ -163,6 +163,7 @@ class ConstructionPipeline:
         windows=self.planner.plan(self.graph,start_date,end_date)
         slices={w.window_id:slice_graph(self.graph,w) for w in windows}
         signatures={'replay':self.replay_builder.cache_signature,'evolution':_signature(self.evolution_builder),
+            'candidate_contract':CANDIDATE_CONTRACT_VERSION,
             'memory':[_signature(b) for b in self.memory_builders],'reconciler':_signature(self.reconciler),
             'embedding':_signature(self.embedding_provider),'prompts':[PROMPT_VERSION,EVOLUTION_SYSTEM,MEMORY_SYSTEMS]}
         fingerprints={w.window_id:_digest([asdict(slices[w.window_id]),signatures['replay'],asdict(self.planner.config)]) for w in windows}
@@ -173,7 +174,7 @@ class ConstructionPipeline:
         parent=self.store.load_current_manifest()
         old_signatures=parent.provenance.get('signatures',{}) if parent else {}
         evolution_changed=bool(parent and (old_signatures.get('evolution')!=signatures['evolution'] or old_signatures.get('prompts',[None,None])[1]!=EVOLUTION_SYSTEM))
-        memory_changed=bool(parent and (old_signatures.get('memory')!=signatures['memory'] or old_signatures.get('prompts',[None,None,None])[2]!=MEMORY_SYSTEMS))
+        memory_changed=bool(parent and (old_signatures.get('candidate_contract')!=CANDIDATE_CONTRACT_VERSION or old_signatures.get('memory')!=signatures['memory'] or old_signatures.get('prompts',[None,None,None])[2]!=MEMORY_SYSTEMS))
         reconcile_changed=bool(parent and (old_signatures.get('reconciler')!=signatures['reconciler'] or old_signatures.get('embedding')!=signatures['embedding']))
         if parent and parent.provenance.get('construction_fingerprint')==identity and not force: return parent
         build_id,build=self._construction_build(identity,parent,force)
@@ -297,17 +298,18 @@ class ConstructionPipeline:
             candidates=tuple({c.candidate_id:c for c in candidates}.values())
             self._progress(build_id,STAGES[4])
             prior_memory=MemoryStore(self.store).load_build(previous) if previous else None
-            retained={c.candidate_id for c in candidates}&{c.candidate_id for c in old_candidates}
+            old_by_id={c.candidate_id:c for c in old_candidates}
+            retained={c.candidate_id for c in candidates if old_by_id.get(c.candidate_id)==c}
             if reconcile_changed or force: retained=set()
             versions=list(prior_memory.versions if prior_memory else ())
             reprocess=set()
             if prior_memory:
                 for m in prior_memory.versions:
                     if m.lifecycle not in {'active','uncertain'}: continue
-                    if not set(m.support_candidate_ids)<=retained:
+                    if not set((*m.support_candidate_ids,*m.contradiction_candidate_ids))<=retained:
                         # Still-valid later candidates must rebuild the affected
                         # canonical chronology after a withdrawn earlier support.
-                        reprocess.update(m.support_candidate_ids)
+                        reprocess.update((*m.support_candidate_ids,*m.contradiction_candidate_ids))
                         versions.append(replace(m,lifecycle='superseded',available_from=max(cutoff,m.available_from),version=max(v.version for v in versions if v.memory_id==m.memory_id)+1))
             if hasattr(self.reconciler,'reset_ledger'): self.reconciler.reset_ledger()
             new_candidates=tuple(c for c in candidates if c.candidate_id not in retained or c.candidate_id in reprocess)
@@ -315,12 +317,16 @@ class ConstructionPipeline:
             memory_checkpoint=build/'memory/current.jsonl'
             if memory_checkpoint.exists(): memory=MemoryStore(self.store).load_build(build)
             else:
-                safe_versions=tuple(v for v in (prior_memory.versions if prior_memory else ()) if set(v.support_candidate_ids)<=retained)
+                safe_versions=tuple(v for v in (prior_memory.versions if prior_memory else ()) if set((*v.support_candidate_ids,*v.contradiction_candidate_ids))<=retained)
                 rebuilt=self.reconciler.reconcile(safe_versions,sorted(new_candidates,key=lambda c:(c.available_from,c.candidate_id)),prior_candidates=prior_candidates)
                 complete_versions,_=_merge_versions(tuple(versions),rebuilt.versions,'memory_id',authoritative=True)
                 memory=replace(rebuilt,versions=complete_versions,current=current_view(complete_versions))
             old_audit=self._rows(previous,'memory/candidate_history.jsonl',MemoryCandidate)
-            audit={c.candidate_id:c for c in (*old_audit,*old_candidates,*candidates)}
+            audit={}
+            for c in (*old_audit,*old_candidates,*candidates):
+                if c.candidate_id in audit and audit[c.candidate_id]!=c:
+                    raise ValueError('candidate ID has conflicting immutable bodies')
+                audit[c.candidate_id]=c
             self.store.write_jsonl(build,'memory/candidate_history.jsonl',audit.values())
             files=MemoryStore(self.store).write_build(build,candidates=candidates,state=memory)
             files.update(windows='windows.jsonl',window_relations='window_relations.jsonl',replay='replay.jsonl',projects='projects.jsonl',decisions='decisions.jsonl',semantic_relations='semantic_relations.jsonl')
@@ -334,7 +340,7 @@ class ConstructionPipeline:
             if parent and not force and parent.provenance.get('signatures',{}).get('embedding')==signatures['embedding']:
                 reused=GraphIndex.load(previous/parent.files['derived_index']).passage_records
             active_ids={e.entry_id for e in active}
-            catalog=DerivedCatalog.from_artifacts(replay_entries=tuple(e for e in history.values() if e.entry_id in active_ids),projects=state.project_versions,decisions=state.decision_versions,memories=memory.versions,candidates=audit.values())
+            catalog=DerivedCatalog.from_artifacts(replay_entries=tuple(e for e in history.values() if e.entry_id in active_ids),projects=state.project_versions,decisions=state.decision_versions,memories=memory.versions,candidates=audit.values(),active_candidate_ids={c.candidate_id for c in candidates})
             from .derived_index import INDEX_PATH, CATALOG_PATH
             if (build/INDEX_PATH).exists() and (build/CATALOG_PATH).exists() and GraphIndex.load(build/INDEX_PATH).fingerprint==identity:
                 manifest=replace(manifest,files={**manifest.files,'derived_index':INDEX_PATH,'derived_catalog':CATALOG_PATH})

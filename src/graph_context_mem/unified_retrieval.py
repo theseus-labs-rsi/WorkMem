@@ -57,6 +57,9 @@ class UnifiedRetriever:
         end=min(cutoff,profile.end_date) if profile.end_date else cutoff
         vector=self.provider.embed([request.query])[0]
         grouped={}; unknown=[]; counts={}; raw_result=None
+        canonical_ids=self.catalog.eligible_ids(as_of=cutoff,lanes={'memory:'+k.value for k in profile.requested_memory_kinds})
+        represented={cid for key in canonical_ids for field in ('support_candidate_ids','contradiction_candidate_ids')
+            for cid in self.catalog.get(key).get(field,())}
         for budget in plan.lane_budgets:
             lane=budget.lane
             if lane=='raw': continue
@@ -75,12 +78,20 @@ class UnifiedRetriever:
             # Scope exclusion also precedes candidate truncation.
             if lane.startswith('memory:'):
                 eligible={key for key in eligible if scope_match(self.catalog.get(key).get('scope',{}),profile)[0]>0}
+            if lane.startswith('candidate:'):
+                # Candidates apply only inside a fully known, declared scope.
+                # Matching cannot confer promotion or revive withdrawn evidence.
+                eligible={key for key in eligible if
+                    self.catalog.get(key)['object_id'] not in represented
+                    and any(self.catalog.get(key).get('scope',{}).values())
+                    and scope_match(self.catalog.get(key).get('scope',{}),profile)==(1.,False)
+                    and (not self.catalog.get(key).get('valid_to') or self.catalog.get(key)['valid_to']>=cutoff)}
             counts[lane]=len(eligible)
             hits=self.derived_index.search(request.query,vector,top_k=max(budget.top_k,len(eligible)),kinds={lane},allowed_item_ids=eligible)
             matches=[]
             for key,entry in _fuse(hits).items():
                 item=self.catalog.get(key); score=entry['score']; uncertain=False
-                if lane.startswith('memory:'): score,uncertain=memory_score(item,profile,score,cutoff)
+                if lane.startswith(('memory:','candidate:')): score,uncertain=memory_score(item,profile,score,cutoff)
                 elif lane=='project': score*=1. if item.get('object_id') in profile.project_ids else .8
                 elif lane=='decision': score*=1. if item.get('status') in ('accepted','active','resolved') else .8
                 matches.append(UnifiedMatch(item.get('object_id',key),key,lane,score,item,

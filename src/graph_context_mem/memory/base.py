@@ -11,6 +11,7 @@ from ..prompts import MEMORY_SYSTEMS, render_memory_prompt
 from .models import MemoryCandidate, MemoryKind, MemoryScope
 
 BUILDER_VERSION = 'typed-memory-v1'
+CANDIDATE_CONTRACT_VERSION = 'complete-candidate-content-v2'
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,11 +323,14 @@ def validate_candidates(payload, kind, source, entries, cutoff):
             independent=any(a-b and b-a for i,a in enumerate(supports.values()) for b in list(supports.values())[i+1:])
             declared=any(getattr(scope,key) for key in MemoryScope.__dataclass_fields__)
             state='eligible' if declared and (explicit or independent or verified) else 'task_local'
-        identity=json.dumps([str(kind),statement,asdict(scope),str(entries[0].granularity),windows,ids,attributes],sort_keys=True,ensure_ascii=False)
-        candidate_id='candidate-'+hashlib.sha256(identity.encode()).hexdigest()[:24]
-        result.append(MemoryCandidate(candidate_id,kind,statement,scope,entries[0].granularity,
+        # A candidate ID is an immutable revision, including computed authority,
+        # temporal applicability and every other serialized contract field.
+        candidate=MemoryCandidate('',kind,statement,scope,entries[0].granularity,
             windows,ids,decisions,explicit,bool(verified),float(confidence),valid_from,valid_to,
-            available,state,dict(attributes),BUILDER_VERSION))
+            available,state,dict(attributes),BUILDER_VERSION)
+        identity=json.dumps(asdict(candidate),sort_keys=True,ensure_ascii=False)
+        candidate_id='candidate-'+hashlib.sha256(identity.encode()).hexdigest()[:24]
+        result.append(replace(candidate,candidate_id=candidate_id))
     return tuple(result)
 
 

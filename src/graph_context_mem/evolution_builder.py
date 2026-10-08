@@ -29,11 +29,15 @@ class DecisionUpdate:
     decision: str | None = None
     execution: str | None = None
     outcome: str | None = None
+    project_id: str | None = None
 
 def next_decision_version(previous, update):
     if update.status not in STATUSES:
         raise ValueError('invalid decision status')
-    candidate=replace(previous, options=ordered_union(previous.options,update.options),
+    if update.project_id is not None and previous.project_id and update.project_id!=previous.project_id:
+        raise ValueError('cannot reassign an owned decision')
+    candidate=replace(previous, project_id=previous.project_id if update.project_id is None else update.project_id,
+        options=ordered_union(previous.options,update.options),
         discussion=update.discussion or previous.discussion,
         decision=update.decision if update.decision is not None else previous.decision,
         execution=update.execution if update.execution is not None else previous.execution,
@@ -276,7 +280,7 @@ class EvolutionBuilder:
                         status=_text(row,'status')
                         if status not in STATUSES: raise ValueError('invalid decision status')
                         update=DecisionUpdate(wid,ids,entry.available_from,status,_strings(row,'options'),_text(row,'discussion'),
-                            *(_text(row,k,None,True) for k in ('decision','execution','outcome')))
+                            *(_text(row,k,None,True) for k in ('decision','execution','outcome')),project_id=pid)
                         if old: new=next_decision_version(old,update)
                         else: new=DecisionThread(did,pid,question,update.options,update.discussion,update.decision,update.execution,update.outcome,status,
                             (wid,),ids,entry.available_from,None,entry.available_from,1)

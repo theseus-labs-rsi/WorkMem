@@ -19,6 +19,8 @@ revised, rejected, superseded. Link existing objects only with existing_id from 
 provided catalog; system assigns new IDs. A new project may declare a unique
 response-local local_ref; decisions created in that SAME response may use
 project_ref to link to it. Do not reuse local references from other responses.
+An existing unowned decision may be attached to a project with a new immutable
+version; never reassign a decision that already belongs to a different project.
 The only permissible support is the evidence/windows in THIS request envelope,
 including explicitly attributed catalog context. Aliases are proposals, never grounds to
 merge distinct projects. Semantic relations require relation_type, from_id, to_id,

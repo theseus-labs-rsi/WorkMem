@@ -22,7 +22,7 @@ from .models import Channel, GraphData, GraphNode
 from .retrieval import HybridRetriever, SearchRequest
 from .artifact_store import DerivedArtifactStore
 from .derived_index import DerivedCatalog
-from .memory.models import MemoryKind, MemoryScope
+from .memory.models import MemoryKind
 from .query_models import UnifiedSearchRequest
 from .unified_retrieval import UnifiedRetriever
 
@@ -114,23 +114,8 @@ def _serialize_node(
 
 
 def _memory_card_metadata(item: dict[str, Any]) -> dict[str, Any]:
-    """Bounded scope representatives; full immutable scope remains paginatable."""
-    lane = item.get('lane', '')
-    if not lane.startswith('memory:'):
-        return {}
-    scope = {}; omitted = {}
-    original = item.get('scope', {})
-    for field in MemoryScope.__dataclass_fields__:
-        values = original.get(field, ())
-        if not values: continue
-        representatives = []
-        for value in values[:4]:
-            candidate = {**scope, field: [*representatives, value]}
-            if len(json.dumps(candidate, ensure_ascii=False)) > 400: break
-            representatives.append(value)
-        if representatives: scope[field] = representatives
-        if len(values) > len(representatives): omitted[field] = len(values) - len(representatives)
-    return {'memory_kind': lane.split(':', 1)[1], 'scope': scope, 'scope_omitted_count': omitted}
+    from .context_package import memory_card_metadata
+    return memory_card_metadata(item)
 
 
 class GraphContextService:
@@ -165,7 +150,7 @@ class GraphContextService:
         dates={key:source_available_date(node) for key,node in self.graph.nodes.items()}
         return DerivedCatalog({key:item for key,item in self.catalog.items.items()
             if all(dates.get(n) is not None and dates[n].isoformat()<=item['available_from']
-                   for n in item.get('evidence_node_ids',()))})
+                   for n in item.get('evidence_node_ids',()))},active_candidate_ids=self.catalog.active_candidate_ids)
 
     def _graph_at(self, cutoff: str | None, *, topology_only: bool = False) -> GraphData:
         if cutoff is None:
@@ -272,6 +257,7 @@ class GraphContextService:
         memory = [{**row, **_memory_card_metadata(self.catalog.get(row['handle']['object_id']))}
                   for row in result.context_package.to_dict()['memory']]
         return {'reference_time': cutoff, 'memory': memory,
+                'candidates':result.context_package.to_dict().get('candidates',[]),
                 'coverage': result.coverage, 'truncated': result.context_package.to_dict()['truncated']}
 
     def _derived_object(self, identifier: str, *, replay: bool, reference_time: str | None,
@@ -302,6 +288,12 @@ class GraphContextService:
         metadata = {name: item[name] for name in ('object_id', 'memory_id', 'entry_id', 'project_id',
             'decision_id', 'version', 'lane', 'available_from') if name in item}
         metadata.update(_memory_card_metadata(item))
+        candidate_metadata={}
+        if item['lane'].startswith('candidate:'):
+            current=item['object_id'] in self.catalog.active_candidate_ids
+            candidate_metadata=dict(promotion_state=item.get('promotion_state','task_local'),
+                globally_promoted=False,candidate_current=current,
+                use_scope='scope_check_required' if current else 'audit_only')
         for field, count_name in (('source_window_ids', 'source_window_count'),
                                   ('evidence_node_ids', 'evidence_node_count')):
             values = item[field]
@@ -315,6 +307,7 @@ class GraphContextService:
             metadata[field.removesuffix('_ids') + '_omitted_count'] = len(values) - len(representative)
         # Small objects remain directly readable; oversized objects are lossless JSON pages.
         return {**(item if len(serialized) <= max_chars and offset == 0 else metadata),
+            **candidate_metadata,
             'version_id': key, 'reference_time': cutoff, 'offset': offset, 'content': content,
             'offset_unit': 'serialized_unicode_characters', 'total_chars': len(serialized),
             'next_offset': next_offset if more else None,

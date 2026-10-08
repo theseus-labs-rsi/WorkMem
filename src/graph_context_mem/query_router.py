@@ -3,7 +3,7 @@ from dataclasses import asdict, replace
 from datetime import date
 import json
 import re
-from .derived_index import LANES
+from .derived_index import LANES, DRILLDOWN_LANES
 from .memory.models import MemoryKind
 from .query_models import TaskProfile,LaneBudget,SearchPlan
 from .prompts import TASK_PROFILE_SYSTEM
@@ -19,7 +19,7 @@ class QueryRouter:
         for value in (start_date,end_date):
             if value is not None: date.fromisoformat(value)
         if start_date and end_date and start_date>end_date: raise ValueError('Inverted explicit date range')
-        eligible=self.catalog.eligible_ids(as_of=cutoff,lanes=LANES) if self.catalog else set()
+        eligible=self.catalog.eligible_ids(as_of=cutoff,lanes=LANES|DRILLDOWN_LANES) if self.catalog else set()
         inventory=[self.catalog.get(key) for key in sorted(eligible)] if self.catalog else []
         projects=[]; entities=[]; scoped_tasks=[]; direct=bool(re.search(r'\d{4}-\d{2}-\d{2}|(?:node|doc|im|meeting)[_:-]\w+',query,re.I))
         q=query.casefold()
@@ -85,5 +85,8 @@ class QueryRouter:
         if direct: lanes.append('replay:fine')
         if report or planning or long_range or any(w in q for w in ('quarter','month','季度','月')): lanes.extend(['replay:month','replay:quarter'])
         lanes.extend('memory:'+kind.value for kind in profile.requested_memory_kinds)
+        candidate_lanes={item['lane'] for item in inventory if item['lane'].startswith('candidate:')}
+        lanes.extend('candidate:'+kind.value for kind in profile.requested_memory_kinds
+            if 'candidate:'+kind.value in candidate_lanes)
         budgets=tuple(LaneBudget(lane,top_k,max(1,max_chars//len(lanes))) for lane in dict.fromkeys(lanes))
         return profile,SearchPlan(profile,budgets,direct)

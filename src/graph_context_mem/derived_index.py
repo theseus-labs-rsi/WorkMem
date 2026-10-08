@@ -19,8 +19,10 @@ LANES = {'replay:fine', 'replay:base', 'replay:month', 'replay:quarter', 'projec
 DRILLDOWN_LANES = {'candidate:fact', 'candidate:procedure', 'candidate:preference', 'candidate:experience'}
 
 class DerivedCatalog:
-    def __init__(self, items: Mapping[str, dict[str, Any]]) -> None:
+    def __init__(self, items: Mapping[str, dict[str, Any]], *, active_candidate_ids=None) -> None:
         self.items = {key: dict(value) for key, value in items.items()}
+        self.active_candidate_ids=frozenset(active_candidate_ids if active_candidate_ids is not None else
+            (item['object_id'] for item in self.items.values() if item['lane'] in DRILLDOWN_LANES))
         for item in self.items.values():
             if item['lane'] not in LANES | DRILLDOWN_LANES:
                 raise ValueError('Unknown derived lane')
@@ -39,7 +41,8 @@ class DerivedCatalog:
         """
         cutoff = date.fromisoformat(as_of)
         eligible = {key: value for key, value in self.items.items()
-                    if value['lane'] in lanes and date.fromisoformat(value['available_from']) <= cutoff}
+                    if value['lane'] in lanes and date.fromisoformat(value['available_from']) <= cutoff
+                    and (value['lane'] not in DRILLDOWN_LANES or value['object_id'] in self.active_candidate_ids)}
         if not latest_only:
             return set(eligible)
         latest = {}
@@ -55,7 +58,7 @@ class DerivedCatalog:
                  and (self.items[entry[1]].get('valid_to') is None or self.items[entry[1]]['valid_to'] >= as_of))}
 
     @classmethod
-    def from_artifacts(cls, *, replay_entries=(), projects=(), decisions=(), memories=(), candidates=()):
+    def from_artifacts(cls, *, replay_entries=(), projects=(), decisions=(), memories=(), candidates=(), active_candidate_ids=None):
         items = {}
         for lane, artifacts, id_field in [('replay', replay_entries, 'entry_id'),
                                           ('project', projects, 'project_id'),
@@ -73,12 +76,17 @@ class DerivedCatalog:
                 if item_id in items and items[item_id] != row:
                     raise ValueError(f'Conflicting derived version: {item_id}')
                 items[item_id] = row
-        return cls(items)
+        return cls(items,active_candidate_ids=active_candidate_ids)
 
     @classmethod
     def load(cls, path):
         with Path(path).open(encoding='utf-8') as handle:
-            return cls({row['item_id']: row['item'] for row in map(json.loads, handle)})
+            rows=list(map(json.loads,handle))
+        # Discovery membership is build-local index metadata, never part of an
+        # immutable candidate body. Legacy files remain drillable but fail closed
+        # for candidate discovery until rebuilt with authoritative membership.
+        return cls({row['item_id']:row['item'] for row in rows},active_candidate_ids={
+            row['item']['object_id'] for row in rows if row.get('candidate_current') is True})
 
 def sketch_item(item):
     """Compact identity/state for routing; full scope and evidence stay in catalog."""
@@ -116,5 +124,6 @@ def build_derived_index(*, store, build, manifest, catalog, provider, fingerprin
     finally:
         temporary.unlink(missing_ok=True)
     store.write_jsonl(build, CATALOG_PATH,
-        ({'item_id': key, 'item': item} for key, item in catalog.items.items()))
+        ({'item_id': key, 'item': item, **({'candidate_current':item['object_id'] in catalog.active_candidate_ids}
+            if item['lane'] in DRILLDOWN_LANES else {})} for key, item in catalog.items.items()))
     return index, replace(manifest, files={**manifest.files, 'derived_index': INDEX_PATH, 'derived_catalog': CATALOG_PATH})
