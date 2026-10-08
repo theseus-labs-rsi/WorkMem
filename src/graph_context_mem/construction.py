@@ -43,12 +43,19 @@ def _latest(rows, key, cutoff):
             if old is None or (row.available_from,row.version)>(old.available_from,old.version): result[getattr(row,key)]=row
     return result
 
-def _merge_versions(previous, rebuilt, key):
+def _merge_versions(previous, rebuilt, key, *, authoritative=False):
     """Retain audit history and allocate collision-free object revisions."""
     history=list(previous); result=[]
     for row in rebuilt:
         peers=[p for p in history if getattr(p,key)==getattr(row,key)]
-        identical=next((p for p in peers if replace(p,version=1)==replace(row,version=1)),None)
+        if authoritative:
+            eligible=[p for p in peers if p.available_from<=row.available_from]
+            latest=max(eligible,key=lambda p:(p.available_from,p.version),default=None)
+            # Reusing an identical old body cannot reactivate it when a later
+            # eligible withdrawal shadows that revision at this timestamp.
+            identical=latest if latest and replace(latest,version=1)==replace(row,version=1) else None
+        else:
+            identical=next((p for p in peers if replace(p,version=1)==replace(row,version=1)),None)
         revised=identical or replace(row,version=max((p.version for p in peers),default=0)+1)
         if identical is None: history.append(revised)
         result.append(revised)
@@ -297,7 +304,7 @@ class ConstructionPipeline:
             else:
                 safe_versions=tuple(v for v in (prior_memory.versions if prior_memory else ()) if set(v.support_candidate_ids)<=retained)
                 rebuilt=self.reconciler.reconcile(safe_versions,sorted(new_candidates,key=lambda c:(c.available_from,c.candidate_id)),prior_candidates=prior_candidates)
-                complete_versions,_=_merge_versions(tuple(versions),rebuilt.versions,'memory_id')
+                complete_versions,_=_merge_versions(tuple(versions),rebuilt.versions,'memory_id',authoritative=True)
                 memory=replace(rebuilt,versions=complete_versions,current=current_view(complete_versions))
             old_audit=self._rows(previous,'memory/candidate_history.jsonl',MemoryCandidate)
             audit={c.candidate_id:c for c in (*old_audit,*old_candidates,*candidates)}
