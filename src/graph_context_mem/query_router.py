@@ -29,7 +29,9 @@ class QueryRouter:
                     if normalized and re.search(r'(?<!\w)'+re.escape(normalized)+r'(?!\w)',q): target.append(identity)
             names=[item.get(k) for k in ('name','title','object_id')]
             names.extend(item.get('aliases',()))
-            if any(isinstance(name,str) and name and name.casefold() in q for name in names):
+            if any(isinstance(name,str) and name and
+                   (bool(re.search(r'(?<!\w)'+re.escape(name.casefold())+r'(?!\w)',q))
+                    if name.isascii() else name.casefold() in q) for name in names):
                 direct=True
                 identity=item.get('object_id')
                 if item['lane']=='project': projects.append(identity)
