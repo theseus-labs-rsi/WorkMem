@@ -97,24 +97,34 @@ class ReplayBuilder:
         return {'generator':signature,'prompt':REPLAY_SYSTEM,'version':PROMPT_VERSION,'config':asdict(self.config)}
 
     def _pages(self, graph_slice):
-        # Membership records are independently paged; never repeat a huge full graph.
-        for kind,items,id_field in (('node',graph_slice.nodes,'node_id'),):
-            for item in items:
-                seen=set()
-                for text_index,(content_path,text) in enumerate(_strings(_raw(item))):
-                    text_hash=hashlib.sha256(text.encode()).hexdigest()
-                    if text_hash in seen: continue
-                    seen.add(text_hash)
-                    offset=0
-                    while offset<len(text):
-                        length=min(self.config.page_chars,len(text)-offset)
-                        record={'kind':kind,'id':getattr(item,id_field),'content_path':content_path,'text_index':text_index,'offset':offset,'text':text[offset:offset+length]}
-                        while len(REPLAY_SYSTEM)+len(self._page_prompt(record))>self.config.max_input_chars:
+        """Pack short values while advancing through every long-value character."""
+        for node in graph_slice.nodes:
+            page={'kind':'node','id':node.node_id,'fragments':[]}
+            seen=set()
+            text_chars=0
+            for text_index,(content_path,text) in enumerate(_strings(_raw(node))):
+                text_hash=hashlib.sha256(text.encode()).hexdigest()
+                if text_hash in seen: continue
+                seen.add(text_hash)
+                offset=0
+                while offset<len(text):
+                    length=min(self.config.page_chars-text_chars,len(text)-offset)
+                    fragment={'content_path':content_path,'text_index':text_index,'offset':offset,'length':length,'text':text[offset:offset+length]}
+                    candidate=dict(page,fragments=page['fragments']+[fragment])
+                    if length<1 or len(REPLAY_SYSTEM)+len(self._page_prompt(candidate))>self.config.max_input_chars:
+                        if page['fragments']:
+                            yield page
+                            page={'kind':'node','id':node.node_id,'fragments':[]}
+                            text_chars=0
+                            continue
+                        while len(REPLAY_SYSTEM)+len(self._page_prompt(candidate))>self.config.max_input_chars:
                             length//=2
                             if not length: raise ValueError('Replay prompt metadata exceeds budget')
-                            record['text']=text[offset:offset+length]
-                        yield record
-                        offset+=length
+                            fragment.update(length=length,text=text[offset:offset+length])
+                    page['fragments'].append(fragment)
+                    text_chars+=length
+                    offset+=length
+            if page['fragments']: yield page
 
     def _page_prompt(self, page):
         return json.dumps({'task':'Extract source-grounded observations from this evidence page. Do not infer other dates or future outcomes.', 'allowed_node_ids':[page['id']], 'evidence_page':page},ensure_ascii=False,separators=(',', ':'))
@@ -126,15 +136,15 @@ class ReplayBuilder:
             for node_id in channel.member_node_ids:
                 yield {'channel_id':channel.node_id,'member_node_id':node_id}
 
-    def _synthesis_batches(self, graph_slice, records):
+    def _synthesis_batches(self, graph_slice, records, *, phase='window'):
         batch=[]
         for record in records:
             candidate=batch+[record]
-            if len(REPLAY_SYSTEM)+len(render_replay_prompt(graph_slice,candidate))<=self.config.max_input_chars:
+            if len(REPLAY_SYSTEM)+len(render_replay_prompt(graph_slice,candidate,phase=phase))<=self.config.max_input_chars:
                 batch=candidate
                 continue
             if batch: yield batch
-            if len(REPLAY_SYSTEM)+len(render_replay_prompt(graph_slice,[record]))<=self.config.max_input_chars:
+            if len(REPLAY_SYSTEM)+len(render_replay_prompt(graph_slice,[record],phase=phase))<=self.config.max_input_chars:
                 batch=[record]
                 continue
             # Large model outputs are split as text with explicit original IDs;
@@ -144,7 +154,7 @@ class ReplayBuilder:
             while offset<len(serialized):
                 length=min(self.config.page_chars,len(serialized)-offset)
                 part={'record_node_ids':record.get('evidence_node_ids',[]),'record_offset':offset,'record_text':serialized[offset:offset+length]}
-                while len(REPLAY_SYSTEM)+len(render_replay_prompt(graph_slice,[part]))>self.config.max_input_chars:
+                while len(REPLAY_SYSTEM)+len(render_replay_prompt(graph_slice,[part],phase=phase))>self.config.max_input_chars:
                     length//=2
                     if not length: raise ValueError('Synthesis metadata exceeds prompt budget')
                     part['record_text']=serialized[offset:offset+length]
@@ -153,12 +163,41 @@ class ReplayBuilder:
             batch=[]
         if batch: yield batch
 
-    def _synthesize(self, graph_slice, checkpoint_dir, records, fingerprint, *, phase='window'):
+    def _relation_records(self, graph_slice, context, *, phase):
+        """Keep each eligible relation beside grounded context for its endpoints.
+
+        Excerpts are bounded and labeled; complete page assertions remain in the
+        normal evidence batches and final Replay, never replaced by excerpts.
+        """
+        allowed=set(graph_slice.node_ids)
+        for topology in self._topology(graph_slice):
+            ids=[topology['from_node_id'],topology['to_node_id']] if 'edge_id' in topology else [topology['member_node_id']]
+            if not set(ids)<=allowed: raise ValueError('Topology evidence outside the window')
+            limit=256
+            while True:
+                endpoints=[]
+                for node_id in ids:
+                    facts=context.get(node_id,{}).get('facts',[])
+                    representative=context.get(node_id,{}).get('representative',{})
+                    endpoint={'node_id':node_id,'fact_excerpts':[{'title':fact.title[:limit],'narrative':fact.narrative[:limit],'original_narrative_length':len(fact.narrative)} for fact in facts[:1]],'fact_count':len(facts),'facts_are_excerpts':True}
+                    if representative:
+                        endpoint['representative_source_fragment']=dict(representative,text=representative['text'][:limit],representative_length=min(limit,len(representative['text'])),is_excerpt=True)
+                    endpoints.append(endpoint)
+                record={'evidence_node_ids':ids,'eligible_topology':topology,'endpoint_observations':endpoints}
+                if len(REPLAY_SYSTEM)+len(render_replay_prompt(graph_slice,[record],phase=phase))<=self.config.max_input_chars:
+                    yield record
+                    break
+                limit//=2
+                if not limit: raise ValueError('Topology endpoint context exceeds prompt budget')
+
+    def _synthesize(self, graph_slice, checkpoint_dir, records, fingerprint, *, phase='window', context=None):
         results=[]
         # A bounded synthesis combines observations across nodes in each batch;
         # all page facts remain in final output, so no reduction drops evidence.
-        for batch in self._synthesis_batches(graph_slice,records):
-            prompt=render_replay_prompt(graph_slice,batch)
+        from itertools import chain
+        local_records=self._relation_records(graph_slice,context or {},phase=phase)
+        for batch in self._synthesis_batches(graph_slice,chain(records,local_records),phase=phase):
+            prompt=render_replay_prompt(graph_slice,batch,phase=phase)
             key=_digest({'window_fingerprint':fingerprint,'phase':phase,'batch':batch})
             path=checkpoint_dir/'synthesis'/(key+'.json')
             payload=None
@@ -175,7 +214,7 @@ class ReplayBuilder:
             results.extend(validate_replay_payload(payload,graph_slice))
         return results
 
-    def _reduce(self, graph_slice, checkpoint_dir, entries, fingerprint, representatives):
+    def _reduce(self, graph_slice, checkpoint_dir, entries, fingerprint, representatives, context):
         """Bounded cross-batch reduction; retain every prior-stage assertion."""
         retained=[]
         current=entries
@@ -186,7 +225,7 @@ class ReplayBuilder:
                 record={key:value for key,value in asdict(entry).items() if key in ('title','narrative','project_ids','state_changes','unresolved_questions','decision_thread_ids','evidence_node_ids')}
                 record['representative_source_pages']=[representatives[node_id] for node_id in entry.evidence_node_ids if node_id in representatives]
                 records.append(record)
-            reduced=self._synthesize(graph_slice,checkpoint_dir,records,fingerprint,phase='reduce-'+str(round_index))
+            reduced=self._synthesize(graph_slice,checkpoint_dir,records,fingerprint,phase='reduce-'+str(round_index),context=context)
             retained.extend(reduced)
             # A model can emit as many rows as it consumes. Bound work rather than
             # repeatedly requesting a non-shrinking reduction forever.
@@ -211,6 +250,7 @@ class ReplayBuilder:
         rows=[]
         synthesis_records=[]
         representatives={}
+        node_context={}
         for page in self._pages(graph_slice):
             # Edges/Channels have no raw node IDs of their own: retain their eligible members.
             allowed=tuple(graph_slice.node_ids) if page['kind']!='node' else (page['id'],)
@@ -220,17 +260,20 @@ class ReplayBuilder:
             if entries is None:
                 payload=self._generate(self._page_prompt(page))
                 entries=validate_replay_payload(payload,graph_slice,allowed_ids=allowed)
-                _atomic(path,{'fingerprint':key,'payload':payload,'source_page':{'node_id':page['id'],'content_path':page['content_path'],'text_index':page['text_index'],'offset':page['offset'],'offset_coordinates':'unicode characters within raw content_path string','length':len(page['text']),'text_hash':hashlib.sha256(page['text'].encode()).hexdigest()}})
+                provenance=[dict(fragment,node_id=page['id'],offset_coordinates='unicode characters within raw content_path string',text_hash=hashlib.sha256(fragment['text'].encode()).hexdigest()) for fragment in page['fragments']]
+                for fragment in provenance: fragment.pop('text')
+                _atomic(path,{'fingerprint':key,'payload':payload,'source_page':provenance[0],'source_fragments':provenance})
             rows.extend(entries)
             if page['id'] not in representatives:
-                representatives[page['id']]={'node_id':page['id'],'content_path':page['content_path'],'text_index':page['text_index'],'offset':page['offset'],'representative_length':min(256,len(page['text'])),'text':page['text'][:256]}
+                fragment=page['fragments'][0]
+                representatives[page['id']]={'node_id':page['id'],'content_path':fragment['content_path'],'text_index':fragment['text_index'],'offset':fragment['offset'],'representative_length':min(256,len(fragment['text'])),'text':fragment['text'][:256],'is_excerpt':True}
+            node_context.setdefault(page['id'],{'facts':[],'representative':representatives[page['id']]})['facts'].extend(entries)
             # Representative raw evidence accompanies validated extracted facts.
             synthesis_records.append({'evidence_node_ids':[page['id']], 'source_page':page, 'observations':[{k:v for k,v in asdict(e).items() if k in ('title','narrative','project_ids','state_changes','unresolved_questions','decision_thread_ids','evidence_node_ids')} for e in entries]})
         page_count=len(synthesis_records)
-        synthesis_records.extend(self._topology(graph_slice))
-        synthesized=self._synthesize(graph_slice,checkpoint_dir,synthesis_records,fingerprint)
+        synthesized=self._synthesize(graph_slice,checkpoint_dir,synthesis_records,fingerprint,context=node_context)
         rows.extend(synthesized)
-        reduced,converged=self._reduce(graph_slice,checkpoint_dir,synthesized,fingerprint,representatives)
+        reduced,converged=self._reduce(graph_slice,checkpoint_dir,synthesized,fingerprint,representatives,node_context)
         rows.extend(reduced)
         if not converged:
             coverage_payload={'entries':[{'title':'Replay synthesis coverage', 'narrative':'All distinct supplied evidence pages were processed. Cross-batch synthesis remained fragmented or reached its configured reduction bound; this Replay does not establish complete global consolidation. Grounded page and intermediate facts are retained.', 'project_ids':[], 'state_changes':[], 'unresolved_questions':['Global consolidation remains uncertain; inspect the retained grounded facts.'], 'decision_thread_ids':[], 'evidence_node_ids':list(graph_slice.node_ids)}]}
