@@ -17,7 +17,8 @@ execution, outcome are strings or null. Status is open, decided, implemented,
 revised, rejected, superseded. Link existing objects only with existing_id from the
 provided catalog; system assigns new IDs. Aliases are proposals, never grounds to
 merge distinct projects. Semantic relations require relation_type, from_id, to_id,
-evidence_node_ids; types revises/supports/contradicts/continues/resolves/depends_on.
+evidence_node_ids; types continues/branches/merges, supplements/revises/conflicts,
+depends_on/blocks/transitions, and compatibility types supports/contradicts/resolves.
 Do not emit topology follows/contains as semantic relations. Time and versions are
 system assigned. Retain detailed facts without inventing historical outcomes.'''
 

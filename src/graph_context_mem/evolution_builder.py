@@ -1,5 +1,6 @@
 """Cutoff-safe, evidence-backed reconstruction with immutable version history."""
 from dataclasses import dataclass, replace, asdict
+from datetime import date
 import hashlib
 import json
 from typing import Sequence
@@ -8,6 +9,8 @@ from .generation import TextGenerator
 from .prompts import EVOLUTION_SYSTEM
 
 STATUSES = {'open', 'decided', 'implemented', 'revised', 'rejected', 'superseded'}
+SEMANTIC_RELATIONS = {'continues','branches','merges','supplements','revises',
+    'conflicts','depends_on','blocks','transitions','supports','contradicts','resolves'}
 
 def ordered_union(*values):
     return tuple(dict.fromkeys(x for group in values for x in group))
@@ -128,6 +131,16 @@ class EvolutionBuilder:
         dh=list(previous.decision_versions or previous.decisions)
         relations=list(previous.semantic_relations)
         rank={'fine':0,'base':1,'month':2,'quarter':3}
+        # Validate the entire input before any model call, including later rows
+        # that batching would otherwise hide behind a legitimate first row.
+        for e in entries:
+            for value in (e.start_date,e.end_date,e.available_from):
+                if not isinstance(value,str): raise ValueError('invalid entry date')
+                try: parsed=date.fromisoformat(value)
+                except ValueError: raise ValueError('invalid entry date') from None
+                if parsed.isoformat()!=value: raise ValueError('invalid entry date')
+            if e.start_date>e.end_date: raise ValueError('invalid entry date range')
+            if e.available_from>e.end_date: raise ValueError('future entry availability')
         rows=sorted(entries,key=lambda e:(e.end_date,rank[str(e.granularity)],e.window_id,e.entry_id))
         for batch in _batches(rows,max(1,self.max_input_chars-4000)):
             entry=replace(batch[0],evidence_node_ids=ordered_union(*(e.evidence_node_ids for e in batch)),
@@ -139,21 +152,19 @@ class EvolutionBuilder:
             evidence={n for e in eligible for n in e.evidence_node_ids}
             projects=_latest(ph,'project_id',cutoff)
             decisions=_latest(dh,'decision_id',cutoff)
+            for v in (*projects.values(),*decisions.values()):
+                windows.update(v.window_ids); evidence.update(v.evidence_node_ids)
+            predecessor_windows={r.to_id for r in window_relations
+                if r.from_id==entry.window_id and r.to_id in windows
+                and r.relation_type in {'follows','continues'}}
             text=' '.join(e.title+' '+e.narrative for e in batch)
             relevant={p.project_id for p in projects.values() if p.project_id in entry.project_ids
                 or set(p.evidence_node_ids).intersection(entry.evidence_node_ids)
                 or any(len(label)>3 and label in text for label in (p.name,*p.aliases))}
             selected_projects=[p for p in projects.values() if p.project_id in relevant]
             selected_decisions=[d for d in decisions.values() if d.project_id in relevant or d.decision_id in entry.decision_thread_ids
-                or set(d.evidence_node_ids).intersection(entry.evidence_node_ids)]
-            # Scope prompt provenance to candidate identities plus related topology,
-            # but validate output against all known eligible evidence/windows below.
-            candidate_windows={entry.window_id}
-            for v in (*selected_projects,*selected_decisions): candidate_windows.update(v.window_ids)
-            candidate_windows.update(r.to_id for r in window_relations if r.from_id==entry.window_id and r.to_id in windows)
-            candidate_evidence={n for e in eligible if e.window_id in candidate_windows for n in e.evidence_node_ids}
-            for v in (*selected_projects,*selected_decisions):
-                windows.update(v.window_ids); evidence.update(v.evidence_node_ids); candidate_evidence.update(v.evidence_node_ids)
+                or set(d.evidence_node_ids).intersection(entry.evidence_node_ids)
+                or predecessor_windows.intersection(d.window_ids)]
             def make_payload(candidates):
                 ps=[v for v in candidates if isinstance(v,ProjectEvolution)]
                 ds=[v for v in candidates if isinstance(v,DecisionThread)]
@@ -197,7 +208,7 @@ class EvolutionBuilder:
                     if kind=='relations':
                         source=_text(row,'from_id'); target=_text(row,'to_id'); rel=_text(row,'relation_type')
                         if source not in windows or target not in windows: raise ValueError('unknown or future window')
-                        if rel not in {'revises','supports','contradicts','continues','resolves','depends_on'}: raise ValueError('invalid semantic relation')
+                        if rel not in SEMANTIC_RELATIONS: raise ValueError('invalid semantic relation')
                         relation=WindowRelation(stable_id('relation',source,[target,rel,ids]),rel,source,target,'evolution',ids)
                         if relation not in relations: relations.append(relation)
                         continue
