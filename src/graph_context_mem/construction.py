@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Sequence
 
 from .artifact_store import DerivedArtifactStore
-from .derived_models import BuildManifest, Granularity, ReplayEntry, ProjectEvolution, DecisionThread, WindowRelation
+from .derived_models import BuildManifest, Granularity, ReplayEntry, ProjectEvolution, DecisionThread, WindowRelation, WindowSpec
 from .derived_index import DerivedCatalog, build_derived_index
 from .evolution_builder import EvolutionState
 from .index import GraphIndex
@@ -54,6 +54,37 @@ def _merge_versions(previous, rebuilt, key):
         result.append(revised)
     return tuple(history),tuple(result)
 
+def _affected_dependencies(*, parent, windows, old_windows, changed, removed,
+                           node_fingerprints, topology_fingerprints, old_active,
+                           active, old_projects, windowing_config):
+    """Resolve source changes and structural window support to canonical IDs.
+
+    Appending evidence to a shared quarter does not itself change an unaffected
+    project's support. Changed boundaries/configuration and removed windows do.
+    """
+    old_nodes=parent.provenance.get('node_fingerprints',{}) if parent else {}
+    nodes={n for n in set(old_nodes)|set(node_fingerprints) if old_nodes.get(n)!=node_fingerprints.get(n)}
+    old_topology=parent.provenance.get('topology_fingerprints',{}) if parent else {}
+    nodes.update(n for w in windows if w.window_id in changed and w.window_id in old_topology and old_topology[w.window_id]!=topology_fingerprints[w.window_id] for n in w.node_ids)
+    old_specs={w.window_id:w for w in old_windows}
+    structural=set(removed)
+    for w in windows:
+        old=old_specs.get(w.window_id)
+        if old and replace(old,node_ids=())!=replace(w,node_ids=()): structural.add(w.window_id)
+    if parent and parent.provenance.get('windowing_config',windowing_config)!=windowing_config:
+        structural.update(changed&set(old_specs))
+    old_rows={e.entry_id:e for e in old_active}; new_rows={e.entry_id:e for e in active}
+    for entry_id in set(old_rows)|set(new_rows):
+        old=old_rows.get(entry_id); new=new_rows.get(entry_id)
+        if old and new and replace(old,version=1)==replace(new,version=1): continue
+        nodes.update(n for e in (old,new) if e for n in e.evidence_node_ids)
+    projects={p.project_id for p in old_projects if set(p.evidence_node_ids)&nodes or set(p.window_ids)&structural}
+    return nodes,projects,structural
+
+def _entry_affected(entry, projects, nodes, structural, old_projects):
+    return bool(entry.window_id in structural or set(entry.evidence_node_ids)&nodes or
+        any(p.project_id in projects and set(p.evidence_node_ids)&set(entry.evidence_node_ids) for p in old_projects))
+
 class ConstructionPipeline:
     def __init__(self, *, graph, graph_fingerprint, store, planner, replay_builder,
                  evolution_builder, memory_builders:Sequence, reconciler, embedding_provider,
@@ -75,6 +106,29 @@ class ConstructionPipeline:
 
     def _rows(self, build, path, kind):
         return tuple(self.store.read_jsonl(build,path,kind)) if build and (build/path).exists() else ()
+
+    def _replay_state(self, previous, parent):
+        """Audit rows allocate revisions; only the authoritative set is reused."""
+        history=self._rows(previous,'replay.jsonl',ReplayEntry)
+        if previous is None: return history,()
+        if (previous/'replay_active.jsonl').exists(): return history,self._rows(previous,'replay_active.jsonl',ReplayEntry)
+        # Compatibility with builds published before the active-set artifact.
+        catalog=DerivedCatalog.load(previous/parent.files['derived_catalog'])
+        keys={(row['object_id'],row['version']) for row in catalog.items.values() if row['lane'].startswith('replay:')}
+        latest={}
+        for row in history:
+            if (row.entry_id,row.version) in keys and (row.entry_id not in latest or row.version>latest[row.entry_id].version): latest[row.entry_id]=row
+        return history,tuple(latest.values())
+
+    def _construction_build(self, identity, parent, force):
+        from uuid import uuid4
+        build_id='build-'+_digest([identity,parent.build_id if parent else None])[:32]
+        build=self.store.builds/build_id
+        if force or (build/'manifest.json').exists():
+            build_id+='-'+uuid4().hex[:12]; build=self.store.builds/build_id
+        if not build.exists(): build=self.store.begin_build(build_id)
+        self.store._build(build,writable=True)
+        return build_id,build
 
     def run(self, start_date, end_date, *, force=False):
         self.store.root.mkdir(parents=True,exist_ok=True)
@@ -102,17 +156,14 @@ class ConstructionPipeline:
         memory_changed=bool(parent and (old_signatures.get('memory')!=signatures['memory'] or old_signatures.get('prompts',[None,None,None])[2]!=MEMORY_SYSTEMS))
         reconcile_changed=bool(parent and (old_signatures.get('reconciler')!=signatures['reconciler'] or old_signatures.get('embedding')!=signatures['embedding']))
         if parent and parent.provenance.get('construction_fingerprint')==identity and not force: return parent
-        if force:
-            from uuid import uuid4
-            identity+='-'+uuid4().hex[:12]
-        build_id='build-'+identity[:32]+(identity[64:] if len(identity)>64 else '')
-        build=self.store.builds/build_id
-        if not build.exists(): build=self.store.begin_build(build_id)
+        build_id,build=self._construction_build(identity,parent,force)
         previous=self.store.builds/parent.build_id if parent else None
         old_fingerprints=parent.provenance.get('window_fingerprints',{}) if parent else {}
         changed={w.window_id for w in windows if force or old_fingerprints.get(w.window_id)!=fingerprints[w.window_id]}
         removed=set(old_fingerprints)-set(fingerprints)
-        old_replay=self._rows(previous,'replay.jsonl',ReplayEntry)
+        old_replay,old_active=self._replay_state(previous,parent)
+        old_active_by_window={}
+        for row in old_active: old_active_by_window.setdefault(row.window_id,[]).append(row)
         old_latest={}
         for row in old_replay:
             if row.entry_id not in old_latest or row.version>old_latest[row.entry_id].version: old_latest[row.entry_id]=row
@@ -129,7 +180,7 @@ class ConstructionPipeline:
                 path='checkpoints/replay/'+window.window_id+'.jsonl'
                 if (build/path).exists(): return self._rows(build,path,ReplayEntry)
                 if window.window_id not in changed:
-                    rows=tuple(e for e in old_latest.values() if e.window_id==window.window_id)
+                    rows=tuple(old_active_by_window.get(window.window_id,()))
                 else:
                     rows=self.replay_builder.build_window(slices[window.window_id],build/'replay-cache')
                     adjusted=[]
@@ -148,17 +199,17 @@ class ConstructionPipeline:
             history={(e.entry_id,e.version):e for e in old_replay}
             history.update({(e.entry_id,e.version):e for e in active})
             self.store.write_jsonl(build,'replay.jsonl',history.values())
-            old_nodes=parent.provenance.get('node_fingerprints',{}) if parent else {}
-            affected_nodes={n for n in set(old_nodes)|set(node_fingerprints) if old_nodes.get(n)!=node_fingerprints.get(n)}
-            old_topology=parent.provenance.get('topology_fingerprints',{}) if parent else {}
-            affected_nodes.update(n for w in windows if w.window_id in changed and old_topology.get(w.window_id)!=topology_fingerprints[w.window_id] and w.window_id in old_topology for n in w.node_ids)
-            affected_projects={p for e in (*active,*old_replay) if set(e.evidence_node_ids)&affected_nodes for p in e.project_ids}
-            if force or evolution_changed or memory_changed or parent and old_signatures.get('replay')!=signatures['replay']:
-                affected_projects.update(p for e in (*active,*old_replay) for p in e.project_ids)
-                affected_nodes.update(n for e in (*active,*old_replay) for n in e.evidence_node_ids)
+            self.store.write_jsonl(build,'replay_active.jsonl',active)
             old_projects=self._rows(previous,'projects.jsonl',ProjectEvolution)
             old_decisions=self._rows(previous,'decisions.jsonl',DecisionThread)
-            affected_projects.update(p.project_id for p in old_projects if set(p.evidence_node_ids)&affected_nodes)
+            affected_nodes,affected_projects,structural=_affected_dependencies(parent=parent,windows=windows,
+                old_windows=self._rows(previous,'windows.jsonl',WindowSpec),changed=changed,removed=removed,
+                node_fingerprints=node_fingerprints,topology_fingerprints=topology_fingerprints,old_active=old_active,
+                active=active,old_projects=old_projects,windowing_config=asdict(self.planner.config))
+            if force or evolution_changed or memory_changed or parent and old_signatures.get('replay')!=signatures['replay']:
+                affected_projects.update(p.project_id for p in old_projects)
+                affected_nodes.update(n for e in (*active,*old_replay) for n in e.evidence_node_ids)
+            affected_projects.update(d.project_id for d in old_decisions if set(d.evidence_node_ids)&affected_nodes or set(d.window_ids)&structural)
             changed_dates=[w.end_date for w in windows if w.window_id in changed]+[e.end_date for e in old_replay if e.window_id in removed]
             cutoff=min(changed_dates) if changed_dates else end_date
             if force or evolution_changed or memory_changed: cutoff=start_date
@@ -169,7 +220,7 @@ class ConstructionPipeline:
             semantic=tuple(r for r in semantic if not ({r.from_id,r.to_id}&(changed|removed)))
             state=EvolutionState(projects=tuple(_latest(ph,'project_id',cutoff).values()),decisions=tuple(_latest(dh,'decision_id',cutoff).values()),project_versions=ph,decision_versions=dh,semantic_relations=semantic)
             chronological=sorted(active,key=lambda e:(e.end_date,list(Granularity).index(e.granularity),e.window_id,e.entry_id))
-            suffix=[e for e in chronological if (changed or removed or evolution_changed or force) and e.end_date>=cutoff and (set(e.project_ids)&affected_projects or set(e.evidence_node_ids)&affected_nodes)]
+            suffix=[e for e in chronological if (changed or removed or evolution_changed or force) and e.end_date>=cutoff and _entry_affected(e,affected_projects,affected_nodes,structural,old_projects)]
             evolution_groups={}
             for e in suffix: evolution_groups.setdefault((e.end_date,e.granularity,e.window_id),[]).append(e)
             self._progress(build_id,STAGES[2],0,len(evolution_groups))
@@ -180,6 +231,8 @@ class ConstructionPipeline:
                     state=self.evolution_builder.replay(tuple(entries),state,window_relations=relations)
                     self.store.write_jsonl(build,path,(state,))
                 self._progress(build_id,STAGES[2],i+1,len(evolution_groups))
+            old_project_ids={p.project_id for p in old_projects}
+            affected_projects.update(p.project_id for p in state.project_versions if p.project_id not in old_project_ids or set(p.evidence_node_ids)&affected_nodes or set(p.window_ids)&structural)
             old_project_history=self._rows(previous,'project_history.jsonl',ProjectEvolution) or old_projects
             old_decision_history=self._rows(previous,'decision_history.jsonl',DecisionThread) or old_decisions
             project_history,rebuilt_projects=_merge_versions(old_project_history,state.project_versions,'project_id')
@@ -196,7 +249,7 @@ class ConstructionPipeline:
             old_candidates=MemoryStore(self.store).load_candidates(previous) if previous else ()
             def invalid_candidate(c):
                 project_hit=bool(set(c.scope.project_ids)&affected_projects) or any(p.project_id in affected_projects and set(p.evidence_node_ids)&set(c.evidence_node_ids) for p in old_projects)
-                return bool(set(c.evidence_node_ids)&affected_nodes) or project_hit and c.available_from>=cutoff
+                return bool(set(c.source_window_ids)&structural or set(c.evidence_node_ids)&affected_nodes) or project_hit and c.available_from>=cutoff
             candidates=[c for c in old_candidates if not invalid_candidate(c)]
             groups={}
             for e in chronological:
@@ -227,13 +280,17 @@ class ConstructionPipeline:
             retained={c.candidate_id for c in candidates}&{c.candidate_id for c in old_candidates}
             if reconcile_changed or force: retained=set()
             versions=list(prior_memory.versions if prior_memory else ())
+            reprocess=set()
             if prior_memory:
                 for m in prior_memory.versions:
                     if m.lifecycle not in {'active','uncertain'}: continue
                     if not set(m.support_candidate_ids)<=retained:
+                        # Still-valid later candidates must rebuild the affected
+                        # canonical chronology after a withdrawn earlier support.
+                        reprocess.update(m.support_candidate_ids)
                         versions.append(replace(m,lifecycle='superseded',available_from=max(cutoff,m.available_from),version=max(v.version for v in versions if v.memory_id==m.memory_id)+1))
             if hasattr(self.reconciler,'reset_ledger'): self.reconciler.reset_ledger()
-            new_candidates=tuple(c for c in candidates if c.candidate_id not in retained)
+            new_candidates=tuple(c for c in candidates if c.candidate_id not in retained or c.candidate_id in reprocess)
             prior_candidates=tuple(c for c in candidates if c.candidate_id in retained)
             memory_checkpoint=build/'memory/current.jsonl'
             if memory_checkpoint.exists(): memory=MemoryStore(self.store).load_build(build)
@@ -247,9 +304,10 @@ class ConstructionPipeline:
             self.store.write_jsonl(build,'memory/candidate_history.jsonl',audit.values())
             files=MemoryStore(self.store).write_build(build,candidates=candidates,state=memory)
             files.update(windows='windows.jsonl',window_relations='window_relations.jsonl',replay='replay.jsonl',projects='projects.jsonl',decisions='decisions.jsonl',semantic_relations='semantic_relations.jsonl')
+            files['replay_active']='replay_active.jsonl'
             files['memory_candidate_history']='memory/candidate_history.jsonl'
             files.update(project_history='project_history.jsonl',decision_history='decision_history.jsonl')
-            manifest=BuildManifest.complete(build_id=build_id,run_id=self.store.run_id,graph_fingerprint=self.graph_fingerprint,start_date=start_date,end_date=end_date,parent_build_id=parent.build_id if parent else None,files=files,counts={'windows':len(windows),'changed_windows':len(changed),'replay_entries':len(history),'projects':len(state.projects),'memory_candidates':len(candidates),'memory_versions':len(memory.versions)},provenance={'construction_fingerprint':identity,'window_fingerprints':fingerprints,'node_fingerprints':node_fingerprints,'topology_fingerprints':topology_fingerprints,'signatures':signatures})
+            manifest=BuildManifest.complete(build_id=build_id,run_id=self.store.run_id,graph_fingerprint=self.graph_fingerprint,start_date=start_date,end_date=end_date,parent_build_id=parent.build_id if parent else None,files=files,counts={'windows':len(windows),'changed_windows':len(changed),'replay_entries':len(history),'projects':len(state.projects),'memory_candidates':len(candidates),'memory_versions':len(memory.versions)},provenance={'construction_fingerprint':identity,'window_fingerprints':fingerprints,'node_fingerprints':node_fingerprints,'topology_fingerprints':topology_fingerprints,'windowing_config':asdict(self.planner.config),'signatures':signatures})
             self._progress(build_id,STAGES[5])
             reused=None
             if parent and not force and parent.provenance.get('signatures',{}).get('embedding')==signatures['embedding']:
