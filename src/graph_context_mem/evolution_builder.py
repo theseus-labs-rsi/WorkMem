@@ -84,9 +84,37 @@ def _batches(rows, budget):
         if batch and (key!=(batch[0].window_id,batch[0].project_ids) or size+cost>budget):
             yield batch
             batch=[]; size=0
-        if cost>budget: raise ValueError('evolution input budget exceeded; split oversized Replay entry')
         batch.append(row); size+=cost
     if batch: yield batch
+
+def _bounded_prompts(payload, budget):
+    """Render complete oversized source as numbered JSON text fragments.
+
+    Offsets are in the original serialized source, so fragments reassemble exactly.
+    Identity/provenance accompanies every fragment, without clipping source fields.
+    """
+    encode=lambda value: json.dumps(value,ensure_ascii=False,separators=(',',':'))
+    source=encode(payload)
+    if len(source)<=budget:
+        yield source
+        return
+    header={'entries':[{'entry_id':e['entry_id'],'window_id':e['window_id'],
+        'evidence_node_ids':e['evidence_node_ids']} for e in payload['entries']],
+        'project_catalog':[{'project_id':p['project_id']} for p in payload['project_catalog']],
+        'decision_catalog':[{'decision_id':d['decision_id'],'project_id':d['project_id']} for d in payload['decision_catalog']],
+        'known_windows':payload['known_windows'],'known_evidence':payload['known_evidence']}
+    offset=0
+    while offset<len(source):
+        low=1; high=len(source)-offset; best=None
+        while low<=high:
+            length=(low+high)//2
+            value=encode({**header,'source_fragment':{'format':'serialized-json',
+                'offset':offset,'total_chars':len(source),'text':source[offset:offset+length]}})
+            if len(value)<=budget: best=(length,value); low=length+1
+            else: high=length-1
+        if best is None: raise ValueError('evolution input budget too small for provenance header')
+        yield best[1]
+        offset+=best[0]
 
 class EvolutionBuilder:
     def __init__(self,generator:TextGenerator, *, max_input_chars=32000):
@@ -142,20 +170,17 @@ class EvolutionBuilder:
             for candidate in (*selected_projects,*selected_decisions):
                 if len(encode([*page,candidate]))>self.max_input_chars:
                     if page: pages.append(page); page=[]
-                    if len(encode([candidate]))>self.max_input_chars:
-                        raise ValueError('evolution input budget exceeded for one candidate; compact upstream facts')
                 page.append(candidate)
             pages.append(page)
             output={'projects':[],'decisions':[],'relations':[]}
             for page in pages:
-                prompt=encode(page)
-                if len(prompt)>self.max_input_chars: raise ValueError('evolution input budget exceeded')
-                response=self.generator.generate_json(system=EVOLUTION_SYSTEM,prompt=prompt)
-                if not isinstance(response,dict): raise ValueError('invalid evolution JSON')
-                for key in output:
-                    values=response.get(key,[])
-                    if not isinstance(values,list): raise ValueError('invalid evolution array')
-                    output[key].extend(values)
+                for prompt in _bounded_prompts(make_payload(page),self.max_input_chars):
+                    response=self.generator.generate_json(system=EVOLUTION_SYSTEM,prompt=prompt)
+                    if not isinstance(response,dict): raise ValueError('invalid evolution JSON')
+                    for key in output:
+                        values=response.get(key,[])
+                        if not isinstance(values,list): raise ValueError('invalid evolution array')
+                        output[key].extend(values)
             if not isinstance(output,dict): raise ValueError('invalid evolution JSON')
             for kind in ('projects','decisions','relations'):
                 proposed=output.get(kind,[])
