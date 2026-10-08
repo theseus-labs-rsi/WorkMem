@@ -8,8 +8,10 @@ names are persisted and no arbitrary object constructors are loaded from disk.
 from __future__ import annotations
 
 import json
+import fcntl
 import os
 import tempfile
+from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
 from enum import Enum
 from pathlib import Path
@@ -99,7 +101,27 @@ class DerivedArtifactStore:
         destination.mkdir(parents=True, exist_ok=False)
         return destination
 
-    def _atomic_write(self, destination: Path, write: Any) -> None:
+    @contextmanager
+    def _build_lock(self, build: Path):
+        """Coordinate final replacement and publication across store processes.
+
+        Lock files live outside immutable builds. Never hold this lock while
+        consuming user generators, which may themselves publish this build.
+        """
+        self._build(build)
+        locks = self.root / ".locks"
+        if locks.is_symlink():
+            raise ValueError("Lock directory cannot use symlinks")
+        locks.mkdir(exist_ok=True)
+        descriptor = os.open(locks / build.name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+            os.close(descriptor)
+
+    def _atomic_write(self, destination: Path, write: Any, *, build: Path | None = None) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary: Path | None = None
         try:
@@ -108,7 +130,13 @@ class DerivedArtifactStore:
                 write(handle)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temporary, destination)
+            if build is None:
+                os.replace(temporary, destination)
+            else:
+                with self._build_lock(build):
+                    self._build(build, writable=True)
+                    self._path(build, str(destination.relative_to(build)))
+                    os.replace(temporary, destination)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
@@ -123,7 +151,7 @@ class DerivedArtifactStore:
                 if not isinstance(row, dict) and not (is_dataclass(row) and not isinstance(row, type)):
                     raise TypeError("JSONL rows must be dictionaries or dataclass instances")
                 handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True, default=_json_default, allow_nan=False) + "\n")
-        self._atomic_write(destination, write)
+        self._atomic_write(destination, write, build=Path(build).absolute())
         return destination
 
     def read_jsonl(self, build: Path, relative: str, record_type: type[T] | None = None) -> list[T] | list[dict[str, Any]]:
@@ -135,14 +163,16 @@ class DerivedArtifactStore:
         return [_restore(row, record_type) for row in rows] if record_type is not None else rows
 
     def publish(self, build: Path, manifest: BuildManifest) -> None:
-        build = self._build(build, writable=True)
-        if build != self.builds / _identifier(manifest.build_id) or manifest.run_id != self.run_id or manifest.status != "complete":
-            raise ValueError("Only the completed matching build can be published")
-        for relative in manifest.files.values():
-            if not self._path(build, relative).is_file():
-                raise ValueError(f"Manifest artifact does not exist: {relative}")
-        self._write_json_atomic(build / "manifest.json", manifest)
-        self._write_json_atomic(self.current, {"build_id": manifest.build_id, "manifest": str(build / "manifest.json")})
+        build = self._build(build)
+        with self._build_lock(build):
+            self._build(build, writable=True)
+            if build != self.builds / _identifier(manifest.build_id) or manifest.run_id != self.run_id or manifest.status != "complete":
+                raise ValueError("Only the completed matching build can be published")
+            for relative in manifest.files.values():
+                if not self._path(build, relative).is_file():
+                    raise ValueError(f"Manifest artifact does not exist: {relative}")
+            self._write_json_atomic(build / "manifest.json", manifest)
+            self._write_json_atomic(self.current, {"build_id": manifest.build_id, "manifest": str(build / "manifest.json")})
 
     def load_manifest(self, build_id: str) -> BuildManifest:
         build = self._build(self.builds / _identifier(build_id))
@@ -154,10 +184,10 @@ class DerivedArtifactStore:
         return manifest
 
     def load_current_manifest(self) -> BuildManifest | None:
-        if not self.current.exists():
-            return None
         if self.current.is_symlink():
             raise ValueError("Current pointer cannot use symlinks")
+        if not self.current.exists():
+            return None
         with self.current.open(encoding="utf-8") as handle:
             pointer = json.load(handle)
         build_id = _identifier(pointer["build_id"])
