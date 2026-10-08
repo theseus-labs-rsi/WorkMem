@@ -13,6 +13,17 @@ python -m venv .venv
 
 API Key 只通过 `ARK_API_KEY` 环境变量注入，不得写入项目文件。
 
+## 分层 Replay 与 Memory
+
+`query_workspace` 是统一检索入口，`search_memory` 检索有类型与作用域的
+Memory，`get_evolution_object` 按不可变句柄分页读取 Replay、Decision、Project
+和 Memory。原有五个证据工具继续可用。派生对象通过原始 G1 ID 回溯证据，
+截止时间在检索排序之前生效；空日期作为未知日期处理。
+
+构建、恢复、反馈摄入、截止时间与回滚见
+[分层记忆运维说明](docs/layered-memory-operations.md)。生成索引、反馈、工作区和
+真实数据校准产物是远程部署数据，不得提交。代码和离线测试通过不等于真实全量
+
 ## 构建索引与检索
 
 ```bash

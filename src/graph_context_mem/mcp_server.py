@@ -156,7 +156,7 @@ class GraphContextService:
 
     @staticmethod
     def _record_allowed(node: GraphNode, cutoff: str) -> bool:
-        if node.graph_date is None or node.graph_date > cutoff:
+        if not node.graph_date or not node.graph_date.strip() or node.graph_date > cutoff:
             return False
         # Graph construction dates and event dates are independent gates.
         for key in ('event_time_ms', 'timestamp_ms'):
@@ -175,9 +175,9 @@ class GraphContextService:
         for key, edge in self.graph.edges.items():
             if edge.from_node_id not in nodes or edge.to_node_id not in nodes:
                 continue
-            if edge.graph_date is None and edge.event_time_ms is None:
+            if not (edge.graph_date and edge.graph_date.strip()) and edge.event_time_ms is None:
                 continue
-            if edge.graph_date is not None and edge.graph_date > cutoff:
+            if edge.graph_date and edge.graph_date.strip() and edge.graph_date > cutoff:
                 continue
             if edge.event_time_ms is not None and datetime.fromtimestamp(
                 edge.event_time_ms / 1000, timezone(timedelta(hours=8))).date().isoformat() > cutoff:

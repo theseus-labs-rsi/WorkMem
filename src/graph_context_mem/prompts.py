@@ -55,6 +55,9 @@ never infer omitted tails or treat fragments as deletion of historical facts.
 Each oversized field fragment names its source object, source_field, supporting
 window and original G1 IDs. Its serialized-json offsets reassemble that field's
 complete value for each provenance_batch. context_only sources provide history;
+Complete source_fields envelopes pack whole named fields of one attributed
+source record. input.* fields carry trusted caller metadata. A record/window
+support is emitted once even if multiple Replay entries repeat that evidence.
 candidate evidence/windows must come from the selected granularity only. Never
 label contextual evidence from a different layer as this layer's support.
 '''

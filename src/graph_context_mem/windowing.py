@@ -50,7 +50,7 @@ class WindowPlanner:
         start, end = _date(start_date), _date(end_date)
         if start > end:
             raise ValueError('start_date must not exceed end_date')
-        dated = {key: _date(node.graph_date) for key, node in graph.nodes.items() if node.graph_date is not None}
+        dated = {key: _date(node.graph_date) for key, node in graph.nodes.items() if node.graph_date and node.graph_date.strip()}
         self.diagnostics = {'undated_node_count': len(graph.nodes) - len(dated)}
 
         def members(a: date, b: date) -> tuple[str, ...]:
@@ -139,14 +139,14 @@ def slice_graph(graph: GraphData, window: WindowSpec) -> GraphSlice:
     start,end = _date(window.start_date),_date(window.end_date)
     if start > end:
         raise ValueError('Invalid window bounds')
-    nodes = tuple(n for _,n in sorted(graph.nodes.items()) if n.graph_date is not None and start <= _date(n.graph_date) <= end and n.node_id in window.node_ids)
+    nodes = tuple(n for _,n in sorted(graph.nodes.items()) if n.graph_date and n.graph_date.strip() and start <= _date(n.graph_date) <= end and n.node_id in window.node_ids)
     selected = {n.node_id for n in nodes}
     edges = []
     for _,edge in sorted(graph.edges.items()):
         if edge.from_node_id not in selected or edge.to_node_id not in selected:
             continue
         days = []
-        if edge.graph_date is not None:
+        if edge.graph_date and edge.graph_date.strip():
             days.append(_date(edge.graph_date))
         if edge.event_time_ms is not None:
             days.append(datetime.fromtimestamp(edge.event_time_ms/1000,LOCAL).date())

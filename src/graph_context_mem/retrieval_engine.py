@@ -34,7 +34,7 @@ RELATION_WEIGHTS = {
 def date_allowed(
     value: str | None, start_date: str | None, end_date: str | None
 ) -> bool:
-    if value is None:
+    if value is None or not value.strip():
         return start_date is None and end_date is None
     return not ((start_date and value < start_date) or (end_date and value > end_date))
 

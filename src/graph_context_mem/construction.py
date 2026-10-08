@@ -92,6 +92,13 @@ def _entry_affected(entry, projects, nodes, structural, old_projects):
     return bool(entry.window_id in structural or set(entry.evidence_node_ids)&nodes or
         any(p.project_id in projects and set(p.evidence_node_ids)&set(entry.evidence_node_ids) for p in old_projects))
 
+def _project_replay_history(entries, project, decisions, cutoff):
+    """Keep complete eligible project history and all Evolution support."""
+    evidence=set(project.evidence_node_ids)
+    for decision in decisions: evidence.update(decision.evidence_node_ids)
+    return tuple(e for e in entries if e.end_date<=cutoff and e.available_from<=cutoff
+        and (project.project_id in e.project_ids or evidence.intersection(e.evidence_node_ids)))
+
 class ConstructionPipeline:
     def __init__(self, *, graph, graph_fingerprint, store, planner, replay_builder,
                  evolution_builder, memory_builders:Sequence, reconciler, embedding_provider,
@@ -276,7 +283,7 @@ class ConstructionPipeline:
                 if (build/path).exists(): candidates.extend(self._rows(build,path,MemoryCandidate)); continue
                 project=_latest(state.project_versions,'project_id',day)[project_id]
                 decisions=tuple(d for d in _latest(state.decision_versions,'decision_id',day).values() if d.project_id==project_id)
-                eligible=tuple(e for e in chronological if e.end_date<=day and e.available_from<=day)
+                eligible=_project_replay_history(chronological,project,decisions,day)
                 evidence={n for e in eligible for n in e.evidence_node_ids}
                 # Only explicit source metadata; never elevate Agent completion.
                 metadata={n:self.graph.nodes[n].raw['evidence_metadata'] for n in evidence if n in self.graph.nodes and isinstance(self.graph.nodes[n].raw.get('evidence_metadata'),dict)}

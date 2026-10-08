@@ -1,12 +1,12 @@
-.venv/
-node_modules/
+.venv
+node_modules
+indexes
 __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
 .coverage
 .env
-indexes/
 reports/
 *.log
 .cache/

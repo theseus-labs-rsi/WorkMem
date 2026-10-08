@@ -123,18 +123,25 @@ def _bounded_prompts(kind, source, entries, budget):
         yield serialized
         return
     focus=entries[0].granularity
+    target_windows={entry.window_id for entry in entries}
     records=[('project',source.project.project_id,asdict(source.project),
         source.project.window_ids,source.project.evidence_node_ids)]
     records.extend(('decision',d.decision_id,asdict(d),d.window_ids,d.evidence_node_ids) for d in source.decisions)
     records.extend(('replay',e.entry_id,asdict(e),(e.window_id,),e.evidence_node_ids) for e in source.replay_entries)
     for source_type,source_id,fields,windows,evidence in records:
+        supports={}
         for e in source.replay_entries:
             ids=tuple(n for n in e.evidence_node_ids if n in evidence)
             if e.window_id not in windows or not ids: continue
+            # A record/window pair is one support attribution, regardless of how
+            # many Replay observations repeat the same original evidence there.
+            if e.window_id not in supports: supports[e.window_id]=(e,[])
+            supports[e.window_id][1].extend(n for n in ids if n not in supports[e.window_id][1])
+        for e,ids in supports.values():
             header={'kind':str(kind),'project_id':source.project.project_id,
                 'granularity':str(focus),'source_type':source_type,'source_id':source_id,
                 'window_id':e.window_id,'source_granularity':str(e.granularity),
-                'context_only':e.granularity!=focus}
+                'context_only':e.granularity!=focus or e.window_id not in target_windows}
             # Localized provenance batches bound large evidence lists too. Each
             # batch gets the complete field text; never clip a support ID or tail.
             batches=[]; batch=[]
@@ -144,17 +151,35 @@ def _bounded_prompts(kind, source, entries, budget):
                 batch.append(node_id)
             if batch: batches.append(batch)
             for number,batch in enumerate(batches):
-                for name,value in fields.items():
-                    yield from _field_prompts({**header,'evidence_node_ids':batch,
-                        'provenance_batch':number,'source_field':name},value,budget)
                 # Verification/extraction metadata is caller input, not model authority.
                 metadata={n:source.evidence_metadata[n] for n in batch if n in source.evidence_metadata}
-                for name,value in {'evidence_metadata':metadata,
+                inputs={'evidence_metadata':metadata,
                     'known_entity_ids':source.known_entity_ids,
                     'verified_outcome_ids':tuple(n for n in batch if n in source.verified_outcome_ids),
-                    'reference_time':source.reference_time}.items():
-                    yield from _field_prompts({**header,'evidence_node_ids':batch,
-                        'provenance_batch':number,'source_field':'input.'+name},value,budget)
+                    'reference_time':source.reference_time}
+                values={**fields,**{'input.'+name:value for name,value in inputs.items()}}
+                yield from _record_prompts({**header,'evidence_node_ids':batch,
+                    'provenance_batch':number},values,budget)
+
+
+def _record_prompts(header, fields, budget):
+    """Pack complete fields; split only values that cannot fit individually."""
+    def encode(values):
+        return json.dumps({**header,'source_fields':values},ensure_ascii=False,separators=(',',':'))
+    packed={}
+    for name,value in fields.items():
+        candidate={**packed,name:value}
+        if len(encode(candidate))<=budget:
+            packed=candidate
+            continue
+        if packed:
+            yield encode(packed)
+            packed={}
+        if len(encode({name:value}))<=budget:
+            packed={name:value}
+        else:
+            yield from _field_prompts({**header,'source_field':name},value,budget)
+    if packed: yield encode(packed)
 
 
 def _field_prompts(header, value, budget):
