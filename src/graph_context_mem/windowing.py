@@ -160,5 +160,5 @@ def slice_graph(graph: GraphData, window: WindowSpec) -> GraphSlice:
         complete = set(channel.member_node_ids) <= selected
         # Partial Channels expose topology only: global prose/raw can encode future evidence.
         topology = {'node_id':channel.node_id,'member_node_ids':list(members)}
-        channels.append(replace(channel,member_node_ids=members,raw=topology) if complete else replace(channel,member_node_ids=members,label='',summary='',im_anchors=(),raw=topology))
+        channels.append(replace(channel,member_node_ids=members,raw=topology) if complete else replace(channel,member_node_ids=members,label='',summary='',status=None,relation_origin=None,im_anchors=(),raw=topology))
     return GraphSlice(window,tuple(n.node_id for n in nodes),tuple(e.edge_id for e in edges),tuple(c.node_id for c in channels),graph.run_id,nodes,tuple(edges),tuple(channels))
