@@ -6,8 +6,8 @@ import json
 from typing import Sequence
 from copy import deepcopy
 from contextlib import contextmanager
-from .evolution_recovery import (EvolutionValidationError, FailureRecorder, validated_response,
-    build_feedback, row_validation, INPUT_RESERVE, RECOVERY_POLICY)
+from .evolution_recovery import (EvolutionValidationError, validated_response,
+    build_feedback, row_validation, INPUT_RESERVE, RECOVERY_POLICY, diagnostic_binding)
 from .derived_models import ReplayEntry, ProjectEvolution, DecisionThread, WindowRelation
 from .generation import TextGenerator
 from .prompts import EVOLUTION_SYSTEM
@@ -263,10 +263,7 @@ class EvolutionBuilder:
 
     @contextmanager
     def validation_diagnostics(self,root):
-        previous=self._record_failure
-        self._record_failure=FailureRecorder(root).record
-        try: yield
-        finally: self._record_failure=previous
+        with diagnostic_binding(self,root,'evolution'): yield
 
     def replay(self,entries:Sequence[ReplayEntry],previous:EvolutionState|None=None,
                window_relations:Sequence[WindowRelation]=()):

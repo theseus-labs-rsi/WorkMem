@@ -293,7 +293,12 @@ class ConstructionPipeline:
                 metadata={n:self.graph.nodes[n].raw['evidence_metadata'] for n in evidence if n in self.graph.nodes and isinstance(self.graph.nodes[n].raw.get('evidence_metadata'),dict)}
                 targets=tuple(dict.fromkeys(e.window_id for e in entries))
                 source=MemoryBuilderInput(project,decisions,eligible,tuple(sorted(evidence)),metadata,(),day,kind,targets)
-                rows=tuple(c for builder in self.memory_builders for c in builder.build(source))
+                memory_rows=[]
+                for builder in self.memory_builders:
+                    diagnostics=getattr(builder,'validation_diagnostics',None)
+                    with diagnostics(build/'private'/'memory-validation') if diagnostics else nullcontext():
+                        memory_rows.extend(builder.build(source))
+                rows=tuple(memory_rows)
                 allowed=set(targets)
                 if any(c.source_granularity!=kind or not set(c.source_window_ids)<=allowed or c.available_from>day for c in rows): raise ValueError('candidate outside claimed layer/cutoff')
                 self.store.write_jsonl(build,path,rows); candidates.extend(rows)

@@ -5,6 +5,9 @@ import hashlib
 import json
 import math
 from typing import Any, Protocol
+from contextlib import contextmanager
+from ..evolution_recovery import (GeneratedOutputValidationError, validated_response,
+    build_feedback, INPUT_RESERVE, MEMORY_RECOVERY_POLICY, diagnostic_binding)
 from ..derived_models import ProjectEvolution, DecisionThread, ReplayEntry, Granularity
 from ..generation import TextGenerator
 from ..prompts import MEMORY_SYSTEMS, render_memory_prompt
@@ -168,7 +171,7 @@ def _bounded_prompts(kind, source, entries, budget):
             # batch gets the complete field text; never clip a support ID or tail.
             batches=[]; batch=[]
             for node_id in ids:
-                if batch and len(json.dumps([*batch,node_id],ensure_ascii=False))>budget//4:
+                if batch and len(json.dumps([*batch,node_id],ensure_ascii=False))>budget//8:
                     batches.append(batch); batch=[]
                 batch.append(node_id)
             if batch: batches.append(batch)
@@ -240,46 +243,60 @@ def _grounded_explicit(row, kind, source, entries, ids):
 
 
 def validate_candidates(payload, kind, source, entries, cutoff):
-    if not isinstance(payload,dict) or not isinstance(payload.get('candidates'),list): raise ValueError('invalid candidate payload')
+    def fail(message,field,value,allowed=None):
+        raise GeneratedOutputValidationError(message.replace(' ','_'),message,field,value,allowed)
+    if not isinstance(payload,dict) or not isinstance(payload.get('candidates'),list):
+        fail('invalid candidate payload','candidates',payload.get('candidates') if isinstance(payload,dict) else payload)
     result=[]
     evidence={n for e in entries for n in e.evidence_node_ids}
     entities=set(source.known_entity_ids)|set(source.project.actor_ids)
-    for row in payload['candidates']:
-        if not isinstance(row,dict): raise ValueError('invalid candidate object')
-        statement=_text(row.get('statement'))
-        ids=_strings(row.get('evidence_node_ids',()))
-        if not ids or not set(ids)<=evidence: raise ValueError('unknown or absent candidate evidence')
+    for index,row in enumerate(payload['candidates']):
+        prefix=f'candidates[{index}]'
+        def invalid(message,field,value,allowed=None): fail(message,prefix+('.'+field if field else ''),value,allowed)
+        def checked(function,field,value,allowed=None):
+            try: return function(value)
+            except ValueError as error: invalid(str(error),field,value,allowed)
+        if not isinstance(row,dict): invalid('invalid candidate object','',row)
+        statement=checked(_text,'statement',row.get('statement'))
+        ids=checked(_strings,'evidence_node_ids',row.get('evidence_node_ids',()),sorted(evidence))
+        if not ids or not set(ids)<=evidence: invalid('unknown or absent candidate evidence','evidence_node_ids',row.get('evidence_node_ids'),sorted(evidence))
         for key in ('explicit','outcome_verified'):
             row.setdefault(key,False)
-            if type(row[key]) is not bool: raise ValueError('invalid candidate boolean')
+            if type(row[key]) is not bool: invalid('invalid candidate boolean',key,row[key],[False,True])
         confidence=row.get('confidence',.5)
         if type(confidence) not in (int,float) or not math.isfinite(confidence) or not 0<=confidence<=1:
-            raise ValueError('invalid candidate confidence')
+            invalid('invalid candidate confidence','confidence',confidence,[0,1])
         scope_data=row.get('scope',{})
-        if not isinstance(scope_data,dict) or set(scope_data)-set(MemoryScope.__dataclass_fields__): raise ValueError('invalid candidate scope')
-        scope=MemoryScope(**{key:_strings(value) for key,value in scope_data.items()})
-        if not set(scope.project_ids)<={source.project.project_id} or not set(scope.entity_ids)<=entities:
-            raise ValueError('unknown scope ID')
+        if not isinstance(scope_data,dict) or set(scope_data)-set(MemoryScope.__dataclass_fields__):
+            invalid('invalid candidate scope','scope',scope_data,sorted(MemoryScope.__dataclass_fields__))
+        scope_allowed={'project_ids':[source.project.project_id],'entity_ids':sorted(entities)}
+        scope=MemoryScope(**{key:checked(_strings,'scope.'+key,value,scope_allowed.get(key)) for key,value in scope_data.items()})
+        if not set(scope.project_ids)<={source.project.project_id}:
+            invalid('unknown scope ID','scope.project_ids',scope_data.get('project_ids'),[source.project.project_id])
+        if not set(scope.entity_ids)<=entities:
+            invalid('unknown scope ID','scope.entity_ids',scope_data.get('entity_ids'),sorted(entities))
         supporting=tuple(e for e in entries if set(ids).intersection(e.evidence_node_ids))
         actual_windows=tuple(dict.fromkeys(e.window_id for e in supporting))
-        windows=_strings(row.get('source_window_ids',actual_windows))
-        if not windows or not set(windows)<=set(actual_windows): raise ValueError('unknown or unsupported candidate window')
+        windows=checked(_strings,'source_window_ids',row.get('source_window_ids',actual_windows),list(actual_windows))
+        if not windows or not set(windows)<=set(actual_windows): invalid('unknown or unsupported candidate window','source_window_ids',row.get('source_window_ids'),list(actual_windows))
         supporting=tuple(e for e in supporting if e.window_id in windows)
-        if not set(ids)<={n for e in supporting for n in e.evidence_node_ids}: raise ValueError('unbacked candidate evidence')
-        decisions=_strings(row.get('decision_thread_ids',()))
+        if not set(ids)<={n for e in supporting for n in e.evidence_node_ids}:
+            invalid('unbacked candidate evidence','evidence_node_ids',row.get('evidence_node_ids'),sorted({n for e in supporting for n in e.evidence_node_ids}))
+        decisions=checked(_strings,'decision_thread_ids',row.get('decision_thread_ids',()))
         backed={d.decision_id:d for d in source.decisions if set(ids).intersection(d.evidence_node_ids) and set(windows).intersection(d.window_ids)}
-        if not set(decisions)<=backed.keys(): raise ValueError('unknown or unsupported candidate decision')
+        if not set(decisions)<=backed.keys(): invalid('unknown or unsupported candidate decision','decision_thread_ids',row.get('decision_thread_ids'),sorted(backed))
         available=max(source.project.available_from,*(e.end_date for e in supporting),
             *(e.available_from for e in supporting),*(backed[d].available_from for d in decisions))
-        if 'available_from' in row and _date(row['available_from'])!=available: raise ValueError('model cannot assign availability')
-        valid_from=_date(row.get('valid_from',min(e.start_date for e in supporting)))
+        if 'available_from' in row and checked(_date,'available_from',row['available_from'])!=available:
+            invalid('model cannot assign availability','available_from',row['available_from'],[available])
+        valid_from=checked(_date,'valid_from',row.get('valid_from',min(e.start_date for e in supporting)))
         valid_to=row.get('valid_to')
-        if valid_from>available: raise ValueError('future candidate validity')
+        if valid_from>available: invalid('future candidate validity','valid_from',valid_from,{'at_or_before':available})
         if valid_to is not None:
-            _date(valid_to)
-            if valid_to<valid_from: raise ValueError('invalid candidate validity range')
+            checked(_date,'valid_to',valid_to)
+            if valid_to<valid_from: invalid('invalid candidate validity range','valid_to',valid_to,{'at_or_after':valid_from})
         attributes=row.get('attributes',{})
-        if not isinstance(attributes,dict): raise ValueError('invalid candidate attributes')
+        if not isinstance(attributes,dict): invalid('invalid candidate attributes','attributes',attributes)
         row['attributes']=attributes
         explicit=_grounded_explicit(row,kind,source,supporting,ids)
         verified=row['outcome_verified'] and any(n in source.verified_outcome_ids or
@@ -295,7 +312,7 @@ def validate_candidates(payload, kind, source, entries, cutoff):
                 and authority==d.decision_id and d.decision==attributes.get('current_state')
                 for d in backed.values())
             if not grounded: continue
-            _text(authority); _text(attributes.get('current_state'))
+            checked(_text,'attributes.source_authority',authority); checked(_text,'attributes.current_state',attributes.get('current_state'))
             state_text=attributes['current_state']
             source_texts=[text for e in supporting for text in (e.narrative,*e.state_changes)]
             if set(ids).intersection(source.project.evidence_node_ids):
@@ -303,21 +320,23 @@ def validate_candidates(payload, kind, source, entries, cutoff):
             source_texts.extend(d.decision or '' for d in backed.values())
             if not any(state_text in text for text in source_texts) and not any(
                 source.evidence_metadata.get(n,{}).get('current_state')==state_text for n in ids): continue
-            effective=_date(attributes.get('effective_time'))
-            if effective>available: raise ValueError('future fact effective time')
+            effective=checked(_date,'attributes.effective_time',attributes.get('effective_time'))
+            if effective>available: invalid('future fact effective time','attributes.effective_time',effective,{'at_or_before':available})
             known_dates={v for e in supporting for v in (e.start_date,e.end_date)}
             known_dates.update(d.valid_from for d in backed.values())
             known_dates.update(source.evidence_metadata[n]['effective_time'] for n in ids
                 if 'effective_time' in source.evidence_metadata.get(n,{}))
-            if effective not in known_dates: raise ValueError('ungrounded fact effective time')
+            if effective not in known_dates: invalid('ungrounded fact effective time','attributes.effective_time',effective,sorted(known_dates))
             valid_from=effective
-            if valid_to is not None and valid_to < effective: raise ValueError('fact validity precedes effective time')
+            if valid_to is not None and valid_to < effective: invalid('fact validity precedes effective time','valid_to',valid_to,{'at_or_after':effective})
         elif kind==MemoryKind.PROCEDURE:
             for key in ('preconditions','steps','checks','exceptions'):
-                if not _strings(attributes.get(key,())): raise ValueError('procedure attribute required')
+                if not checked(_strings,'attributes.'+key,attributes.get(key,())):
+                    invalid('procedure attribute required','attributes.'+key,attributes.get(key))
         elif kind==MemoryKind.EXPERIENCE:
-            for key in ('context','action','outcome','lesson'): _text(attributes.get(key))
-            if not _strings(attributes.get('transfer_conditions',())): raise ValueError('experience transfer conditions required')
+            for key in ('context','action','outcome','lesson'): checked(_text,'attributes.'+key,attributes.get(key))
+            if not checked(_strings,'attributes.transfer_conditions',attributes.get('transfer_conditions',())):
+                invalid('experience transfer conditions required','attributes.transfer_conditions',attributes.get('transfer_conditions'))
         else:
             supports={w:{n for e in supporting if e.window_id==w for n in ids if n in e.evidence_node_ids} for w in windows}
             independent=any(a-b and b-a for i,a in enumerate(supports.values()) for b in list(supports.values())[i+1:])
@@ -339,17 +358,22 @@ def _response_entries(prompt, response, entries):
     envelope=json.loads(prompt)
     if 'source_type' not in envelope: return entries
     if not isinstance(response,dict) or not isinstance(response.get('candidates'),list):
-        raise ValueError('invalid candidate payload')
+        raise GeneratedOutputValidationError('invalid_candidate_payload','invalid candidate payload','candidates',
+            response.get('candidates') if isinstance(response,dict) else response)
     if envelope['context_only'] and response['candidates']:
-        raise ValueError('context-only prompt cannot produce Memory candidates')
+        raise GeneratedOutputValidationError('context_only','context-only prompt cannot produce Memory candidates','candidates',response['candidates'],[])
     allowed=set(envelope['evidence_node_ids'])
     window=envelope['window_id']
-    for row in response['candidates']:
-        if not isinstance(row,dict): raise ValueError('invalid candidate object')
-        if not set(_strings(row.get('evidence_node_ids',())))<=allowed:
-            raise ValueError('candidate outside prompt evidence')
-        if 'source_window_ids' in row and not set(_strings(row['source_window_ids']))<={window}:
-            raise ValueError('candidate outside prompt window')
+    for index,row in enumerate(response['candidates']):
+        def invalid(message,field,value,scope):
+            raise GeneratedOutputValidationError(message.replace(' ','_'),message,f'candidates[{index}]'+('.'+field if field else ''),value,scope)
+        if not isinstance(row,dict): invalid('invalid candidate object','',row,None)
+        for field,scope,message in (('evidence_node_ids',allowed,'candidate outside prompt evidence'),
+                ('source_window_ids',{window},'candidate outside prompt window')):
+            if field=='source_window_ids' and field not in row: continue
+            try: ids=_strings(row.get(field,()))
+            except ValueError as error: invalid(str(error),field,row.get(field),sorted(scope))
+            if not set(ids)<=scope: invalid(message,field,row.get(field),sorted(scope))
     return tuple(replace(e,evidence_node_ids=tuple(n for n in e.evidence_node_ids if n in allowed))
         for e in entries if e.window_id==window and set(e.evidence_node_ids)&allowed
         and (envelope['source_type']!='replay' or e.entry_id==envelope['source_id']))
@@ -361,6 +385,17 @@ class GeneratedMemoryBuilder:
         if type(max_input_chars) is not int or max_input_chars<512: raise ValueError('invalid prompt budget')
         self.generator=generator
         self.max_input_chars=max_input_chars
+        self._record_failure=lambda *args: None
+
+    @property
+    def cache_signature(self):
+        signature=getattr(self.generator,'cache_signature',None)
+        if callable(signature): signature=signature()
+        return {'generator':signature,'recovery_policy':MEMORY_RECOVERY_POLICY,'input_reserve':INPUT_RESERVE}
+
+    @contextmanager
+    def validation_diagnostics(self,root):
+        with diagnostic_binding(self,root,'memory',str(self.kind)): yield
 
     def build(self, source: MemoryBuilderInput) -> tuple[MemoryCandidate, ...]:
         cutoff=validate_source(source)
@@ -371,11 +406,13 @@ class GeneratedMemoryBuilder:
             if source.target_window_ids: entries=tuple(e for e in entries if e.window_id in source.target_window_ids)
             if not entries: continue
             rows={}
-            for prompt in _bounded_prompts(self.kind,source,entries,self.max_input_chars):
-                response=self.generator.generate_json(system=MEMORY_SYSTEMS[self.kind],prompt=prompt)
+            for prompt in _bounded_prompts(self.kind,source,entries,self.max_input_chars-INPUT_RESERVE):
                 # Validate each fragment response before combining; invalid rows never disappear in deduplication.
-                local_entries=_response_entries(prompt,response,entries)
-                candidates=validate_candidates(response,self.kind,source,local_entries,cutoff)
+                def validate(response):
+                    local_entries=_response_entries(prompt,response,entries)
+                    return validate_candidates(response,self.kind,source,local_entries,cutoff)
+                candidates=validated_response(self.generator,MEMORY_SYSTEMS[self.kind],prompt,validate,
+                    self._record_failure,build_feedback,self.max_input_chars,stage='memory',kind=str(self.kind))
                 for candidate in candidates:
                     row={key:getattr(candidate,key) for key in ('statement','explicit',
                         'outcome_verified','confidence','valid_from','valid_to')}
