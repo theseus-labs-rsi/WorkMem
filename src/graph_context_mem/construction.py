@@ -1,5 +1,6 @@
 """Resumable construction with window-local invalidation and atomic publication."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 import json
 import shutil
@@ -249,7 +250,9 @@ class ConstructionPipeline:
                 path='checkpoints/evolution/'+str(i)+'.jsonl'
                 if (build/path).exists(): state=self._rows(build,path,EvolutionState)[0]
                 else:
-                    state=self.evolution_builder.replay(tuple(entries),state,window_relations=relations)
+                    diagnostics=getattr(self.evolution_builder,'validation_diagnostics',None)
+                    with diagnostics(build/'private'/'evolution-validation') if diagnostics else nullcontext():
+                        state=self.evolution_builder.replay(tuple(entries),state,window_relations=relations)
                     self.store.write_jsonl(build,path,(state,))
                 self._progress(build_id,STAGES[2],i+1,len(evolution_groups))
             old_project_ids={p.project_id for p in old_projects}
