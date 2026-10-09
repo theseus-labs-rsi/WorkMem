@@ -11,8 +11,8 @@ import uuid
 import re
 
 INPUT_RESERVE=1100
-RECOVERY_POLICY='evolution-validation-retry-v1'
-MEMORY_RECOVERY_POLICY='memory-validation-retry-v1'
+RECOVERY_POLICY='evolution-validation-retry-v2-raw-row-preservation'
+MEMORY_RECOVERY_POLICY='memory-validation-retry-v2-raw-row-preservation'
 _FIELDS={
     'unknown evidence outside response prompt':'evidence_node_ids',
     'unknown evidence':'evidence_node_ids','evidence required':'evidence_node_ids',
@@ -75,11 +75,24 @@ def _record(record_failure,original,response,error,attempt,context):
         raise
     error._diagnostic_recorded=True
 
+def _preserve_raw_collections(failed,corrected,stage):
+    if not isinstance(failed,dict): return
+    collections=('candidates',) if stage=='memory' else ('projects','decisions','relations')
+    error_type=GeneratedOutputValidationError if stage=='memory' else EvolutionValidationError
+    for field in collections:
+        rows=failed.get(field)
+        if not isinstance(rows,list) or not rows: continue
+        replacement=corrected.get(field) if isinstance(corrected,dict) else None
+        if not isinstance(replacement,list) or len(replacement)<len(rows):
+            raise error_type('correction_collection_shrunk','correction must preserve raw collection rows',
+                field,replacement,{'minimum_raw_rows':len(rows)})
+
 def validated_response(generator,system,prompt,validate,record_failure,build_feedback,max_chars,
                        *,stage='evolution',kind=None):
     original=json.loads(prompt)
     request=prompt
     correlation=uuid.uuid4().hex
+    failed_response=None
     for attempt in (1,2):
         context={'stage':stage,'kind':kind,'correlation_id':correlation,
             'request':{'system':system,'envelope':json.loads(request)}}
@@ -87,7 +100,9 @@ def validated_response(generator,system,prompt,validate,record_failure,build_fee
         except Exception as error:
             _record(record_failure,original,None,error,attempt,{**context,'phase':'generation'})
             raise
-        try: result=validate(deepcopy(response))
+        try:
+            if attempt==2: _preserve_raw_collections(failed_response,response,stage)
+            result=validate(deepcopy(response))
         except GeneratedOutputValidationError as error:
             if error.allowed_scope is None:
                 field=error.field_path.rsplit('.',1)[-1]
@@ -98,6 +113,7 @@ def validated_response(generator,system,prompt,validate,record_failure,build_fee
                 error.allowed_scope=allowed.get(field)
             _record(record_failure,original,response,error,attempt,{**context,'phase':'output_validation'})
             if attempt==2: raise
+            failed_response=deepcopy(response)
             feedback=build_feedback(error)
             if len(json.dumps(feedback,ensure_ascii=False))>1024: raise
             request=json.dumps({**original,'_validation_feedback':feedback},ensure_ascii=False,separators=(',',':'))
@@ -126,7 +142,13 @@ def _safe_value(value):
 
 _SECRET_FIELDS={'apikey','key','authorization','auth','password','passwd','secret','token',
     'accesstoken','refreshtoken','credential','credentials','headers','environment','env','client'}
-_SECRET_TEXT=re.compile(r'''(?i)(\b(?:api[_-]?key|password|passwd|secret|access[_-]?token|refresh[_-]?token|authorization|credential)\b["']?\s*[:=]\s*)(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;\}\]]+)''')
+_SECRET_LABEL_PATTERN='|'.join(r'[\W_]*'.join(re.escape(c) for c in label)
+    for label in sorted(_SECRET_FIELDS,key=len,reverse=True))
+_SECRET_TEXT=re.compile(r'''(?i)(\b(?:'''+_SECRET_LABEL_PATTERN+r''')\b["']?\s*[:=]\s*)(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;\}\]]+)''')
+
+def _is_secret_field(label):
+    return ''.join(c for c in label.lower() if c.isalnum()) in _SECRET_FIELDS or any(
+        token in label.lower() for token in ('password','api_key','secret','authorization','credential'))
 
 def configured_secrets(generator):
     # Read only this explicitly configured scalar; never enumerate config/env/client.
@@ -171,8 +193,7 @@ class FailureRecorder:
             return _SECRET_TEXT.sub(r'\1[REDACTED]',value)
         if isinstance(value,list): return [self._redact(v) for v in value]
         if isinstance(value,dict):
-            return {self._redact(k):('[REDACTED]' if ''.join(c for c in k.lower() if c.isalnum()) in _SECRET_FIELDS
-                or any(token in k.lower() for token in ('password','api_key','secret','authorization','credential'))
+            return {self._redact(k):('[REDACTED]' if _is_secret_field(k)
                 else self._redact(v)) for k,v in value.items()}
         return value
 
