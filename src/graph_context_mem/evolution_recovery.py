@@ -142,13 +142,54 @@ def _safe_value(value):
 
 _SECRET_FIELDS={'apikey','key','authorization','auth','password','passwd','secret','token',
     'accesstoken','refreshtoken','credential','credentials','headers','environment','env','client'}
-_SECRET_LABEL_PATTERN='|'.join(r'[\W_]*'.join(re.escape(c) for c in label)
-    for label in sorted(_SECRET_FIELDS,key=len,reverse=True))
-_SECRET_TEXT=re.compile(r'''(?i)(\b(?:'''+_SECRET_LABEL_PATTERN+r''')\b["']?\s*[:=]\s*)(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;\}\]]+)''')
+_ASSIGNMENT_PREFIX=re.compile(r'''(?<!\w)(?P<label>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s:=,;{}\[\]"']+(?:[ \t]+[^\s:=,;{}\[\]"']+)*)\s*[:=]\s*''')
 
 def _is_secret_field(label):
     return ''.join(c for c in label.lower() if c.isalnum()) in _SECRET_FIELDS or any(
         token in label.lower() for token in ('password','api_key','secret','authorization','credential'))
+
+def _protected_value_end(text,start):
+    """Consume one complete protected value; uncertain boundaries hide the tail."""
+    if text[start:start+6].lower()=='bearer' and text[start+6:start+7].isspace():
+        start+=6
+        while start<len(text) and text[start].isspace(): start+=1
+    if start==len(text): return start
+    opening=text[start]
+    if opening not in '\"\'{[':
+        end=start
+        while end<len(text) and not text[end].isspace() and text[end] not in ',;} ]': end+=1
+        return end
+    stack=[]; quote=None; index=start
+    while index<len(text):
+        char=text[index]
+        if quote:
+            if char=='\\': index+=2; continue
+            if char==quote:
+                quote=None
+                if not stack: return index+1
+        elif char in '\"\'': quote=char
+        elif char in '{[': stack.append('}' if char=='{' else ']')
+        elif char in '}]':
+            if not stack or char!=stack.pop(): return len(text)
+            if not stack: return index+1
+        index+=1
+    return len(text)
+
+def _redact_assignments(text):
+    parts=[]; copied=0; cursor=0
+    while match:=_ASSIGNMENT_PREFIX.search(text,cursor):
+        label=match.group('label')
+        if label[:1] in '\"\'': label=label[1:-1]
+        if not _is_secret_field(label):
+            # A nonsensitive prefix (including an exception type) is not its value.
+            # Allow later labels in that prefix, without matching inside a word.
+            cursor=match.start()+1
+            continue
+        end=_protected_value_end(text,match.end())
+        parts.extend((text[copied:match.end()],'[REDACTED]'))
+        copied=cursor=end
+    parts.append(text[copied:])
+    return ''.join(parts)
 
 def configured_secrets(generator):
     # Read only this explicitly configured scalar; never enumerate config/env/client.
@@ -190,7 +231,7 @@ class FailureRecorder:
     def _redact(self,value):
         if isinstance(value,str):
             for secret in self.secrets: value=value.replace(secret,'[REDACTED]')
-            return _SECRET_TEXT.sub(r'\1[REDACTED]',value)
+            return _redact_assignments(value)
         if isinstance(value,list): return [self._redact(v) for v in value]
         if isinstance(value,dict):
             return {self._redact(k):('[REDACTED]' if _is_secret_field(k)
