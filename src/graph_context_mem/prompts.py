@@ -16,9 +16,12 @@ current_state; aliases, actor_ids, task_ids are string arrays. Decisions require
 question, status; options is a string array; discussion is a string; decision,
 execution, outcome are strings or null. Status is open, decided, implemented,
 revised, rejected, superseded. Link existing objects only with existing_id from the
-provided catalog; system assigns new IDs. A new project may declare a unique
+provided catalog for the object being updated; system assigns new IDs.
+To link a decision to an existing project, decision.project_id must be an exact project_id from project_catalog in THIS request envelope.
+For this catalog link, omit project_ref. A new project may declare a unique
 response-local local_ref; decisions created in that SAME response may use
-project_ref to link to it. Do not reuse local references from other responses.
+project_ref to link to it. project_ref must refer only to a local_ref explicitly declared by a project in the SAME generated response;
+never substitute project_ref for project_id. Do not reuse local references from other responses.
 An existing unowned decision may be attached to a project with a new immutable
 version; never reassign a decision that already belongs to a different project.
 The only permissible support is the evidence/windows in THIS request envelope,
