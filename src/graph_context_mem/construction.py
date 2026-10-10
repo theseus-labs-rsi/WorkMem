@@ -213,11 +213,15 @@ class ConstructionPipeline:
                 self.store.write_jsonl(build,path,rows)
                 return rows
             # Layer barriers let higher layers reuse evidence extraction cached by fine.
-            for kind in Granularity:
-                group=[w for w in windows if w.granularity==kind]
-                with ThreadPoolExecutor(max_workers=self.workers) as pool:
-                    for rows in pool.map(replay,group):
-                        active.extend(rows); done+=1; self._progress(build_id,STAGES[1],done,len(windows))
+            diagnostics=getattr(self.replay_builder,'validation_diagnostics',None)
+            # One shared recorder for the entire stage; request context belongs
+            # to each call, never to a per-window mutation of the shared builder.
+            with diagnostics(build/'private'/'replay-validation') if diagnostics else nullcontext():
+                for kind in Granularity:
+                    group=[w for w in windows if w.granularity==kind]
+                    with ThreadPoolExecutor(max_workers=self.workers) as pool:
+                        for rows in pool.map(replay,group):
+                            active.extend(rows); done+=1; self._progress(build_id,STAGES[1],done,len(windows))
             history={(e.entry_id,e.version):e for e in old_replay}
             history.update({(e.entry_id,e.version):e for e in active})
             self.store.write_jsonl(build,'replay.jsonl',history.values())

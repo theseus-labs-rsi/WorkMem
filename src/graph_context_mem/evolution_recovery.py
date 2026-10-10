@@ -13,6 +13,7 @@ import re
 INPUT_RESERVE=1100
 RECOVERY_POLICY='evolution-validation-retry-v2-raw-row-preservation'
 MEMORY_RECOVERY_POLICY='memory-validation-retry-v2-raw-row-preservation'
+REPLAY_RECOVERY_POLICY='replay-validation-retry-v1-raw-row-preservation'
 _FIELDS={
     'unknown evidence outside response prompt':'evidence_node_ids',
     'unknown evidence':'evidence_node_ids','evidence required':'evidence_node_ids',
@@ -43,6 +44,17 @@ class GeneratedOutputValidationError(ValueError):
 
 class EvolutionValidationError(GeneratedOutputValidationError):
     """Backward-compatible Evolution output error."""
+
+class RecoveryInputBudgetError(ValueError):
+    """The complete original evidence and bounded feedback cannot fit."""
+    code='recovery_input_budget'
+    field_path='_validation_feedback'
+    def __init__(self,actual,allowed):
+        super().__init__('Validation recovery cannot fit original envelope and feedback within input budget')
+        self.actual_chars=actual; self.allowed_chars=allowed
+
+def recovery_policy(stage):
+    return {'memory':MEMORY_RECOVERY_POLICY,'replay':REPLAY_RECOVERY_POLICY}.get(stage,RECOVERY_POLICY)
 
 @contextmanager
 def row_validation(kind,index,row):
@@ -77,8 +89,8 @@ def _record(record_failure,original,response,error,attempt,context):
 
 def _preserve_raw_collections(failed,corrected,stage):
     if not isinstance(failed,dict): return
-    collections=('candidates',) if stage=='memory' else ('projects','decisions','relations')
-    error_type=GeneratedOutputValidationError if stage=='memory' else EvolutionValidationError
+    collections={'memory':('candidates',),'replay':('entries',)}.get(stage,('projects','decisions','relations'))
+    error_type=EvolutionValidationError if stage=='evolution' else GeneratedOutputValidationError
     for field in collections:
         rows=failed.get(field)
         if not isinstance(rows,list) or not rows: continue
@@ -88,13 +100,13 @@ def _preserve_raw_collections(failed,corrected,stage):
                 field,replacement,{'minimum_raw_rows':len(rows)})
 
 def validated_response(generator,system,prompt,validate,record_failure,build_feedback,max_chars,
-                       *,stage='evolution',kind=None):
+                       *,stage='evolution',kind=None,request_context=None):
     original=json.loads(prompt)
     request=prompt
     correlation=uuid.uuid4().hex
     failed_response=None
     for attempt in (1,2):
-        context={'stage':stage,'kind':kind,'correlation_id':correlation,
+        context={**(request_context or {}),'stage':stage,'kind':kind,'correlation_id':correlation,
             'request':{'system':system,'envelope':json.loads(request)}}
         try: response=generator.generate_json(system=system,prompt=request)
         except Exception as error:
@@ -115,9 +127,18 @@ def validated_response(generator,system,prompt,validate,record_failure,build_fee
             if attempt==2: raise
             failed_response=deepcopy(response)
             feedback=build_feedback(error)
-            if len(json.dumps(feedback,ensure_ascii=False))>1024: raise
+            feedback_chars=len(json.dumps(feedback,ensure_ascii=False))
+            if feedback_chars>1024:
+                if stage!='replay': raise
+                failure=RecoveryInputBudgetError(feedback_chars,1024)
+                _record(record_failure,original,response,failure,attempt,{**context,'phase':'recovery_budget','event':'recovery_unavailable'})
+                raise failure from error
             request=json.dumps({**original,'_validation_feedback':feedback},ensure_ascii=False,separators=(',',':'))
-            if len(request)>max_chars: raise
+            if len(request)>max_chars:
+                if stage!='replay': raise
+                failure=RecoveryInputBudgetError(len(request),max_chars)
+                _record(record_failure,original,response,failure,attempt,{**context,'phase':'recovery_budget','event':'recovery_unavailable'})
+                raise failure from error
         except Exception as error:
             _record(record_failure,original,response,error,attempt,{**context,'phase':'validation'})
             raise
@@ -241,8 +262,8 @@ class FailureRecorder:
     def record(self,envelope,response,error,attempt):
         context=getattr(error,'_diagnostic_context',{})
         stage=context.get('stage',self.stage)
-        record={'schema':2,'policy':MEMORY_RECOVERY_POLICY if stage=='memory' else RECOVERY_POLICY,
-            'event':'failure','attempt':attempt,'stage':stage,'kind':context.get('kind',self.kind),
+        record={'schema':2,'policy':recovery_policy(stage),
+            'event':context.get('event','failure'),'attempt':attempt,'stage':stage,'kind':context.get('kind',self.kind),
             'correlation_id':context.get('correlation_id',uuid.uuid4().hex),
             'phase':context.get('phase','output_validation' if isinstance(error,GeneratedOutputValidationError) else 'builder'),
             'error':{'type':type(error).__name__,'code':getattr(error,'code',None),
@@ -251,11 +272,15 @@ class FailureRecorder:
             'traceback':''.join(traceback.format_exception(type(error),error,error.__traceback__)),
             'source':envelope,'request':context.get('request',{'envelope':envelope}),
             'failed_output':response}
+        for field in ('replay_phase','window_id','page_id'):
+            if field in context: record[field]=context[field]
+        for field in ('actual_chars','allowed_chars'):
+            if hasattr(error,field): record['error'][field]=getattr(error,field)
         self._append(record)
 
     def outcome(self,context,attempt):
         self._append({'schema':2,'event':'recovered','attempt':attempt,**context,
-            'policy':MEMORY_RECOVERY_POLICY if context['stage']=='memory' else RECOVERY_POLICY})
+            'policy':recovery_policy(context['stage'])})
 
     def _append(self,record):
         payload=(json.dumps(self._redact(_safe_value(record)),ensure_ascii=False,separators=(',',':'))+'\n').encode()

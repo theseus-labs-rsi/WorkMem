@@ -11,7 +11,9 @@ from pathlib import Path
 import os
 import tempfile
 from .derived_models import ReplayEntry
-from .prompts import REPLAY_SYSTEM, PROMPT_VERSION, render_replay_prompt
+from .prompts import REPLAY_SYSTEM, PROMPT_VERSION, render_replay_prompt, replay_output_budget
+from .evolution_recovery import (GeneratedOutputValidationError, validated_response,
+    diagnostic_binding, build_feedback, INPUT_RESERVE, REPLAY_RECOVERY_POLICY)
 
 @dataclass(frozen=True, slots=True)
 class ReplayBuildConfig:
@@ -54,20 +56,21 @@ def _atomic(path, payload):
 
 def validate_replay_payload(payload, graph_slice, *, allowed_ids=None):
     if not isinstance(payload,dict) or not isinstance(payload.get('entries'),list):
-        raise ValueError('Invalid Replay entries payload')
+        raise GeneratedOutputValidationError('replay_invalid_entries','Invalid Replay entries payload','entries',payload.get('entries') if isinstance(payload,dict) else payload)
     window=graph_slice.window
     allowed=set(graph_slice.node_ids if allowed_ids is None else allowed_ids)
     result=[]
     fields=('project_ids','state_changes','unresolved_questions','decision_thread_ids','evidence_node_ids')
-    for row in payload['entries']:
-        if not isinstance(row,dict): raise ValueError('Invalid Replay entry')
+    for index,row in enumerate(payload['entries']):
+        path=f'entries[{index}]'
+        if not isinstance(row,dict): raise GeneratedOutputValidationError('replay_invalid_entry','Invalid Replay entry',path,row)
         for name in ('title','narrative'):
-            if not isinstance(row.get(name),str) or not row[name].strip(): raise ValueError('Replay text must be nonempty')
+            if not isinstance(row.get(name),str) or not row[name].strip(): raise GeneratedOutputValidationError('replay_invalid_text','Replay text must be nonempty',path+'.'+name,row.get(name))
         for name in fields:
             if not isinstance(row.get(name),list) or any(not isinstance(v,str) or not v.strip() for v in row[name]):
-                raise ValueError('Invalid Replay field type: '+name)
-        if not row['evidence_node_ids']: raise ValueError('Replay evidence must be nonempty')
-        if not set(row['evidence_node_ids'])<=allowed: raise ValueError('Replay evidence outside the window')
+                raise GeneratedOutputValidationError('replay_invalid_field','Invalid Replay field type: '+name,path+'.'+name,row.get(name))
+        if not row['evidence_node_ids']: raise GeneratedOutputValidationError('replay_empty_evidence','Replay evidence must be nonempty',path+'.evidence_node_ids',[],sorted(allowed))
+        if not set(row['evidence_node_ids'])<=allowed: raise GeneratedOutputValidationError('replay_evidence_outside_window','Replay evidence outside the window',path+'.evidence_node_ids',row['evidence_node_ids'],sorted(allowed))
         identity=[graph_slice.run_id,window.window_id,sorted(row['project_ids']),row['title'],sorted(row['evidence_node_ids'])]
         # Same title/project/evidence can legitimately describe multiple evidence pages.
         # Deduplication below combines their narratives under the stable specified ID.
@@ -78,14 +81,40 @@ class ReplayBuilder:
     def __init__(self, generator, config=None):
         self.generator=generator
         self.config=config or ReplayBuildConfig()
+        self._record_failure=lambda *args: None
 
-    def _generate(self, prompt):
+    @property
+    def input_reserve(self):
+        # Small legacy budgets retain room for their provenance envelopes. If a
+        # correction still cannot fit, recovery records that fact and stops.
+        if self.config.max_input_chars<3000: return 0
+        return min(INPUT_RESERVE,max(0,(self.config.max_input_chars-len(REPLAY_SYSTEM)-1000)//2))
+
+    @property
+    def request_input_limit(self):
+        return self.config.max_input_chars-self.input_reserve
+
+    def validation_diagnostics(self,root):
+        return diagnostic_binding(self,root,'replay')
+
+    def _synthesis_prompt(self,graph_slice,records,phase):
+        return render_replay_prompt(graph_slice,records,phase=phase,max_output_chars=self.config.max_output_chars)
+
+    def _generate(self, prompt, graph_slice, *, allowed_ids, phase, page_id):
         if len(REPLAY_SYSTEM)+len(prompt)>self.config.max_input_chars:
             raise ValueError('Replay prompt exceeds configured budget')
-        payload=self.generator.generate_json(system=REPLAY_SYSTEM,prompt=prompt)
-        if len(json.dumps(payload,ensure_ascii=False))>self.config.max_output_chars:
-            raise ValueError('Replay generated payload exceeds configured budget')
-        return payload
+        def validate(payload):
+            actual=len(json.dumps(payload,ensure_ascii=False))
+            if actual>self.config.max_output_chars:
+                error=GeneratedOutputValidationError('replay_output_budget','Replay generated payload exceeds configured budget',
+                    'output_budget',actual,{'max_chars':self.config.max_output_chars})
+                error.actual_chars=actual; error.allowed_chars=self.config.max_output_chars
+                raise error
+            validate_replay_payload(payload,graph_slice,allowed_ids=allowed_ids)
+            return payload
+        return validated_response(self.generator,REPLAY_SYSTEM,prompt,validate,self._record_failure,
+            build_feedback,self.config.max_input_chars-len(REPLAY_SYSTEM),stage='replay',
+            request_context={'replay_phase':phase,'window_id':graph_slice.window.window_id,'page_id':page_id})
 
     @property
     def cache_signature(self):
@@ -94,7 +123,9 @@ class ReplayBuilder:
         if signature is None:
             signature={'generator':type(self.generator).__module__+'.'+type(self.generator).__qualname__}
         # Explicit signature contract: callers provide only nonsecret model/provider fields.
-        return {'generator':signature,'prompt':REPLAY_SYSTEM,'version':PROMPT_VERSION,'config':asdict(self.config)}
+        return {'generator':signature,'prompt':REPLAY_SYSTEM,'version':PROMPT_VERSION,'config':asdict(self.config),
+            'recovery_policy':REPLAY_RECOVERY_POLICY,'output_contract':'serialized-json-chars-v1',
+            'input_budget':{'policy':'bounded-feedback-reserve-v1','reserve':self.input_reserve}}
 
     def _pages(self, graph_slice):
         """Pack short values while advancing through every long-value character."""
@@ -116,14 +147,14 @@ class ReplayBuilder:
                     fragment={'content_path':content_path,'text_index':text_index,'offset':offset,'length':length,'text':text[offset:offset+length]}
                     fragment_chars=len(json.dumps(fragment,ensure_ascii=False,separators=(',', ':')))
                     candidate_chars=overhead+encoded_chars+fragment_chars+bool(page['fragments'])
-                    if length<1 or candidate_chars>self.config.max_input_chars:
+                    if length<1 or candidate_chars>self.request_input_limit:
                         if page['fragments']:
                             yield page
                             page={'kind':'node','id':node.node_id,'fragments':[]}
                             text_chars=0
                             encoded_chars=0
                             continue
-                        while overhead+fragment_chars>self.config.max_input_chars:
+                        while overhead+fragment_chars>self.request_input_limit:
                             length//=2
                             if not length: raise ValueError('Replay prompt metadata exceeds budget')
                             fragment.update(length=length,text=text[offset:offset+length])
@@ -135,7 +166,7 @@ class ReplayBuilder:
             if page['fragments']: yield page
 
     def _page_prompt(self, page):
-        return json.dumps({'task':'Extract source-grounded observations from this evidence page. Do not infer other dates or future outcomes.', 'allowed_node_ids':[page['id']], 'evidence_page':page},ensure_ascii=False,separators=(',', ':'))
+        return json.dumps({'task':'Extract source-grounded observations from this evidence page. Do not infer other dates or future outcomes.', 'output_budget':replay_output_budget(self.config.max_output_chars), 'allowed_node_ids':[page['id']], 'evidence_page':page},ensure_ascii=False,separators=(',', ':'))
 
     def _topology(self, graph_slice):
         for edge in graph_slice.edges:
@@ -148,11 +179,11 @@ class ReplayBuilder:
         batch=[]
         for record in records:
             candidate=batch+[record]
-            if len(REPLAY_SYSTEM)+len(render_replay_prompt(graph_slice,candidate,phase=phase))<=self.config.max_input_chars:
+            if len(REPLAY_SYSTEM)+len(self._synthesis_prompt(graph_slice,candidate,phase))<=self.request_input_limit:
                 batch=candidate
                 continue
             if batch: yield batch
-            if len(REPLAY_SYSTEM)+len(render_replay_prompt(graph_slice,[record],phase=phase))<=self.config.max_input_chars:
+            if len(REPLAY_SYSTEM)+len(self._synthesis_prompt(graph_slice,[record],phase))<=self.request_input_limit:
                 batch=[record]
                 continue
             # Large model outputs are split as text with explicit original IDs;
@@ -162,7 +193,7 @@ class ReplayBuilder:
             while offset<len(serialized):
                 length=min(self.config.page_chars,len(serialized)-offset)
                 part={'record_node_ids':record.get('evidence_node_ids',[]),'record_offset':offset,'record_text':serialized[offset:offset+length]}
-                while len(REPLAY_SYSTEM)+len(render_replay_prompt(graph_slice,[part],phase=phase))>self.config.max_input_chars:
+                while len(REPLAY_SYSTEM)+len(self._synthesis_prompt(graph_slice,[part],phase))>self.request_input_limit:
                     length//=2
                     if not length: raise ValueError('Synthesis metadata exceeds prompt budget')
                     part['record_text']=serialized[offset:offset+length]
@@ -192,7 +223,7 @@ class ReplayBuilder:
                         endpoint['representative_source_fragment']=dict(representative,text=representative['text'][:limit],representative_length=min(limit,len(representative['text'])),is_excerpt=True)
                     endpoints.append(endpoint)
                 record={'evidence_node_ids':ids,'eligible_topology':topology,'endpoint_observations':endpoints}
-                if len(REPLAY_SYSTEM)+len(render_replay_prompt(graph_slice,[record],phase=phase))<=self.config.max_input_chars:
+                if len(REPLAY_SYSTEM)+len(self._synthesis_prompt(graph_slice,[record],phase))<=self.request_input_limit:
                     yield record
                     break
                 limit//=2
@@ -206,7 +237,7 @@ class ReplayBuilder:
         local_records=self._relation_records(graph_slice,context or {},phase=phase)
         for batch in self._synthesis_batches(graph_slice,chain(records,local_records),phase=phase):
             allowed = {n for record in batch for n in record.get('evidence_node_ids', record.get('record_node_ids', ()))}
-            prompt=render_replay_prompt(graph_slice,batch,phase=phase)
+            prompt=self._synthesis_prompt(graph_slice,batch,phase)
             key=_digest({'window_fingerprint':fingerprint,'phase':phase,'batch':batch})
             path=checkpoint_dir/'synthesis'/(key+'.json')
             payload=None
@@ -217,7 +248,7 @@ class ReplayBuilder:
                     payload=stored['payload']
             except (OSError,ValueError,KeyError,TypeError): pass
             if payload is None:
-                payload=self._generate(prompt)
+                payload=self._generate(prompt,graph_slice,allowed_ids=allowed,phase=phase,page_id=key)
                 validate_replay_payload(payload,graph_slice,allowed_ids=allowed)
                 _atomic(path,{'fingerprint':key,'payload':payload})
             results.extend(validate_replay_payload(payload,graph_slice,allowed_ids=allowed))
@@ -267,7 +298,7 @@ class ReplayBuilder:
             path=checkpoint_dir/'pages'/(key+'.json')
             entries=read(path,key,allowed)
             if entries is None:
-                payload=self._generate(self._page_prompt(page))
+                payload=self._generate(self._page_prompt(page),graph_slice,allowed_ids=allowed,phase='page',page_id=key)
                 entries=validate_replay_payload(payload,graph_slice,allowed_ids=allowed)
                 provenance=[dict(fragment,node_id=page['id'],offset_coordinates='unicode characters within raw content_path string',text_hash=hashlib.sha256(fragment['text'].encode()).hexdigest()) for fragment in page['fragments']]
                 for fragment in provenance: fragment.pop('text')
