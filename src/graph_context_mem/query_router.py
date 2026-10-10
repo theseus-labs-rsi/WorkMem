@@ -29,6 +29,12 @@ def _mentioned(label, query):
         if normalized.isascii() else normalized in query))
 
 
+def _identity_mentioned(identity, query):
+    normalized = re.sub(r'[_-]+', ' ', identity.casefold())
+    return bool(normalized and re.search(
+        r'(?<!\w)' + re.escape(normalized) + r'(?!\w)', query))
+
+
 def _label_aliases(label):
     return next((terms for terms in _LABEL_ALIASES.values()
         if label.casefold() in terms), (label,))
@@ -72,18 +78,19 @@ class QueryRouter:
         projects=[]; entities=[]; scoped_tasks=[]; direct=bool(re.search(r'\d{4}-\d{2}-\d{2}|(?:node|doc|im|meeting)[_:-]\w+',query,re.I))
         q=re.sub(r'[_-]+',' ',query.casefold())
         for item in inventory:
-            # Scope IDs are known identities too; word boundaries prevent
-            # a short ID such as A from matching the word "Plan".
+            # Unicode word boundaries keep short IDs out of longer words.
+            # Only task labels use natural-language substring/alias matching.
             for dimension,target in (('project_ids',projects),('entity_ids',entities),('task_types',scoped_tasks)):
                 for identity in item.get('scope',{}).get(dimension,()):
                     terms=_label_aliases(identity) if dimension=='task_types' else (identity,)
-                    if any(_mentioned(term,q) for term in terms): target.append(identity)
-            names=[item.get(k) for k in ('name','title','object_id')]
+                    matcher=_mentioned if dimension=='task_types' else _identity_mentioned
+                    if any(matcher(term,q) for term in terms): target.append(identity)
+            identity=item.get('object_id')
+            names=[item.get(k) for k in ('name','title')]
             names.extend(item.get('aliases',()))
-            if any(isinstance(name,str) and name and
-                   _mentioned(name,q) for name in names):
+            if (isinstance(identity,str) and _identity_mentioned(identity,q)) or any(
+                   isinstance(name,str) and name and _mentioned(name,q) for name in names):
                 direct=True
-                identity=item.get('object_id')
                 if item['lane']=='project': projects.append(identity)
                 else: entities.append(identity)
         report=any(word in q for word in ('report','汇报','报告','总结'))
