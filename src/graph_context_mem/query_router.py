@@ -29,12 +29,14 @@ def _mentioned(label, query):
         if normalized.isascii() else normalized in query))
 
 
+def _label_aliases(label):
+    return next((terms for terms in _LABEL_ALIASES.values()
+        if label.casefold() in terms), (label,))
+
+
 def _scalar_label(labels, query, defaults=()):
-    def aliases(label):
-        return next((terms for terms in _LABEL_ALIASES.values()
-            if label.casefold() in terms), (label,))
     matches = [label for label in dict.fromkeys(labels) if any(_mentioned(alias, query)
-        for alias in aliases(label))]
+        for alias in _label_aliases(label))]
     if not matches and defaults:
         return _scalar_label(defaults,query)
     return matches[0] if len(matches) == 1 else None
@@ -74,7 +76,8 @@ class QueryRouter:
             # a short ID such as A from matching the word "Plan".
             for dimension,target in (('project_ids',projects),('entity_ids',entities),('task_types',scoped_tasks)):
                 for identity in item.get('scope',{}).get(dimension,()):
-                    if _mentioned(identity,q): target.append(identity)
+                    terms=_label_aliases(identity) if dimension=='task_types' else (identity,)
+                    if any(_mentioned(term,q) for term in terms): target.append(identity)
             names=[item.get(k) for k in ('name','title','object_id')]
             names.extend(item.get('aliases',()))
             if any(isinstance(name,str) and name and
