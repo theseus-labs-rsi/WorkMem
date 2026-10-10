@@ -9,6 +9,7 @@ from copy import deepcopy
 import traceback
 import uuid
 import re
+from .generation import GenerationParseError
 
 INPUT_RESERVE=1100
 RECOVERY_POLICY='evolution-validation-retry-v3-complete-untrusted-response'
@@ -183,6 +184,18 @@ def _protected_value_end(text,start):
         start+=6
         while start<len(text) and text[start].isspace(): start+=1
     if start==len(text): return start
+    # A quoted assignment inside an HTTP JSON string has escaped delimiters.
+    # Match the same escape depth, skipping quotes escaped inside that value.
+    quote_start=start
+    while quote_start<len(text) and text[quote_start]=='\\': quote_start+=1
+    if quote_start>start and text[quote_start:quote_start+1] in ('"',"'"):
+        quote=text[quote_start]; depth=quote_start-start; index=quote_start+1
+        while (index:=text.find(quote,index))!=-1:
+            slashes=index
+            while slashes>start and text[slashes-1]=='\\': slashes-=1
+            if index-slashes==depth: return index+1
+            index+=1
+        return len(text)
     opening=text[start]
     if opening not in '\"\'{[':
         end=start
@@ -280,6 +293,18 @@ class FailureRecorder:
             'traceback':''.join(traceback.format_exception(type(error),error,error.__traceback__)),
             'source':envelope,'request':context.get('request',{'envelope':envelope}),
             'failed_output':response}
+        if isinstance(error,GenerationParseError):
+            diagnostic=error.private_diagnostic
+            body=diagnostic['http_response_body']
+            try: parsed_body=json.loads(body)
+            except ValueError: pass
+            else:
+                # Redact decoded JSON string values before encoding them again;
+                # escaped field labels in the original text are not plain labels.
+                redacted_body=self._redact(parsed_body)
+                if redacted_body!=parsed_body:
+                    body=json.dumps(redacted_body,ensure_ascii=False)
+            record['generation_diagnostic']={**diagnostic,'http_response_body':body}
         for field in ('replay_phase','window_id','page_id'):
             if field in context: record[field]=context[field]
         for field in ('actual_chars','allowed_chars'):

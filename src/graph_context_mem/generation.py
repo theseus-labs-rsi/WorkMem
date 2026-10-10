@@ -12,6 +12,54 @@ from .embeddings import SlidingWindowRateLimiter, _estimate_tokens
 class TextGenerator(Protocol):
     def generate_json(self, *, system: str, prompt: str) -> dict[str, Any]: ...
 
+class GenerationParseError(RuntimeError):
+    """Safe public error; selected response data is private recorder input only."""
+    def __init__(self, code, field_path, *, http_response_body, message_content=None,
+                 finish_reason=None, usage=None, json_decode_error=None):
+        super().__init__('Invalid generation JSON response')
+        self.code=code
+        self.field_path=field_path
+        self.private_diagnostic={'http_response_body':http_response_body,
+            'message_content':message_content,'finish_reason':finish_reason,
+            'usage':usage if usage is not None else {},'json_decode_error':json_decode_error}
+
+def _parse_generation_response(response):
+    # Explicitly select only JSON data; never retain the client, request or headers.
+    diagnostic={'http_response_body':response.text,'message_content':None,
+        'finish_reason':None,'usage':{},'json_decode_error':None}
+    def fail(code,path,error=None):
+        if isinstance(error,json.JSONDecodeError):
+            diagnostic['json_decode_error']={'type':'JSONDecodeError','line':error.lineno,
+                'column':error.colno,'position':error.pos}
+        elif error is not None:
+            diagnostic['json_decode_error']={'type':type(error).__name__}
+        raise GenerationParseError(code,path,**diagnostic) from None
+    try: envelope=response.json()
+    except ValueError as error: fail('provider_json_decode','$',error)
+    if not isinstance(envelope,dict): fail('provider_envelope_type','$')
+    usage=envelope.get('usage')
+    if isinstance(usage,dict):
+        diagnostic['usage']={key:usage[key] for key in ('prompt_tokens','completion_tokens','total_tokens')
+            if type(usage.get(key)) is int and usage[key]>=0}
+    if 'choices' not in envelope: fail('missing_choices','choices')
+    choices=envelope['choices']
+    if not isinstance(choices,list) or not choices: fail('invalid_choices','choices')
+    choice=choices[0]
+    if not isinstance(choice,dict): fail('invalid_choice','choices[0]')
+    if isinstance(choice.get('finish_reason'),str): diagnostic['finish_reason']=choice['finish_reason']
+    if 'message' not in choice: fail('missing_message','choices[0].message')
+    message=choice['message']
+    if not isinstance(message,dict): fail('invalid_message','choices[0].message')
+    path='choices[0].message.content'
+    if 'content' not in message: fail('missing_content',path)
+    content=message['content']
+    diagnostic['message_content']=content
+    if not isinstance(content,str): fail('invalid_content',path)
+    try: payload=json.loads(content)
+    except json.JSONDecodeError as error: fail('content_json_decode',path,error)
+    if not isinstance(payload,dict): fail('content_non_object',path)
+    return payload
+
 @dataclass(frozen=True, slots=True)
 class GenerationConfig:
     base_url: str
@@ -57,7 +105,8 @@ class OpenAICompatibleTextGenerator:
     @property
     def cache_signature(self):
         return {'provider': 'openai-compatible-v1', 'base_url': self.config.base_url,
-            'model': self.config.model,'max_output_tokens':self.config.max_output_tokens}
+            'model': self.config.model,'max_output_tokens':self.config.max_output_tokens,
+            'generation_diagnostics':'parse-response-v1'}
 
     def request_stats(self):
         """Metadata only: no prompts, responses, headers or provider error text."""
@@ -106,10 +155,7 @@ class OpenAICompatibleTextGenerator:
                     raise RuntimeError('Generation retry limit reached')
                 if response.is_error:
                     raise RuntimeError('Generation request rejected')
-                payload = json.loads(response.json()['choices'][0]['message']['content'])
-                if not isinstance(payload, dict):
-                    raise ValueError()
-                return payload
+                return _parse_generation_response(response)
             except httpx.TransportError:
                 if attempt + 1 < self.config.max_attempts:
                     self.sleep(min(2 ** attempt, 8))
