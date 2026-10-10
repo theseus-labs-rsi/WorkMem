@@ -171,7 +171,7 @@ class ConstructionPipeline:
         node_fingerprints={n:_digest(asdict(node)) for n,node in self.graph.nodes.items()}
         topology_fingerprints={w.window_id:_digest([asdict(e) for e in slices[w.window_id].edges]+[asdict(c) for c in slices[w.window_id].channels]) for w in windows}
         overlay_fingerprint=_digest([self.data_source_id, {n:value for n,value in node_fingerprints.items() if self.graph.nodes[n].node_type=='agent_evidence'}])
-        identity=_digest([start_date,end_date,fingerprints,signatures,overlay_fingerprint])
+        identity=_digest([start_date,end_date,self.graph_fingerprint,fingerprints,signatures,overlay_fingerprint])
         parent=self.store.load_current_manifest()
         old_signatures=parent.provenance.get('signatures',{}) if parent else {}
         evolution_changed=bool(parent and (old_signatures.get('evolution')!=signatures['evolution'] or old_signatures.get('prompts',[None,None])[1]!=EVOLUTION_SYSTEM))
