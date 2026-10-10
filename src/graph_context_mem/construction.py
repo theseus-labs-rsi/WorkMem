@@ -1,5 +1,5 @@
 """Resumable construction with window-local invalidation and atomic publication."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 from dataclasses import asdict, replace
 import json
@@ -19,7 +19,7 @@ from .memory.models import MemoryCandidate
 from .memory.reconciler import current_view
 from .memory.store import MemoryStore
 from .prompts import PROMPT_VERSION, MEMORY_SYSTEMS, EVOLUTION_SYSTEM
-from .replay_builder import _digest, _atomic
+from .replay_builder import _digest, _atomic, ReplayStageCancellation
 from .windowing import slice_graph, build_window_relations
 
 STAGES=('plan_windows','build_replay','build_evolution','build_memory_candidates','reconcile_memory','build_indexes','validate_build','publish')
@@ -198,7 +198,8 @@ class ConstructionPipeline:
             self.store.write_jsonl(build,'window_relations.jsonl',relations)
             self._progress(build_id,STAGES[1],0,len(windows))
             active=[]; done=0
-            def replay(window):
+            cancellation=ReplayStageCancellation()
+            def replay_rows(window):
                 path='checkpoints/replay/'+window.window_id+'.jsonl'
                 if (build/path).exists(): return self._rows(build,path,ReplayEntry)
                 if window.window_id not in changed:
@@ -212,15 +213,37 @@ class ConstructionPipeline:
                     rows=tuple(adjusted)
                 self.store.write_jsonl(build,path,rows)
                 return rows
+            def replay(window):
+                try:
+                    cancellation.admit()
+                    return replay_rows(window)
+                except Exception as error:
+                    # Set cancellation in the worker before it can take queued work.
+                    cancellation.cancel(error)
+                    raise
             # Layer barriers let higher layers reuse evidence extraction cached by fine.
             diagnostics=getattr(self.replay_builder,'validation_diagnostics',None)
+            binding=getattr(self.replay_builder,'generation_cancellation',None)
             # One shared recorder for the entire stage; request context belongs
             # to each call, never to a per-window mutation of the shared builder.
-            with diagnostics(build/'private'/'replay-validation') if diagnostics else nullcontext():
+            with (diagnostics(build/'private'/'replay-validation') if diagnostics else nullcontext()), \
+                 (binding(cancellation) if binding else nullcontext()):
                 for kind in Granularity:
                     group=[w for w in windows if w.granularity==kind]
                     with ThreadPoolExecutor(max_workers=self.workers) as pool:
-                        for rows in pool.map(replay,group):
+                        futures=[pool.submit(replay,window) for window in group]
+                        results={}
+                        try:
+                            for future in as_completed(futures): results[future]=future.result()
+                        except Exception as error:
+                            cancellation.cancel(error)
+                            for future in futures: future.cancel()
+                            # A cancelled sibling may be observed first; the worker
+                            # already retained the actual first terminal failure.
+                            raise cancellation.error
+                        # Completion order must not affect IDs, versions or progress.
+                        for future in futures:
+                            rows=results[future]
                             active.extend(rows); done+=1; self._progress(build_id,STAGES[1],done,len(windows))
             history={(e.entry_id,e.version):e for e in old_replay}
             history.update({(e.entry_id,e.version):e for e in active})

@@ -5,11 +5,13 @@ lossily reducing an arbitrarily large window into a single model context.
 """
 from __future__ import annotations
 from dataclasses import asdict, dataclass, is_dataclass
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
 import os
 import tempfile
+import threading
 from .derived_models import ReplayEntry
 from .prompts import REPLAY_SYSTEM, PROMPT_VERSION, render_replay_prompt, replay_output_budget
 from .evolution_recovery import (GeneratedOutputValidationError, validated_response,
@@ -20,6 +22,23 @@ SYNTHESIS_EVIDENCE_FLOOR=1024
 SYNTHESIS_OUTPUT_DIVISOR=2
 MIN_REPLAY_INPUT_CHARS=1500
 SYNTHESIS_INPUT_POLICY='bounded-legacy-synthesis-feedback-reserve-v1'
+
+class ReplayStageCancelled(RuntimeError):
+    """A sibling failed before this Replay request was admitted."""
+
+class ReplayStageCancellation:
+    """One construction stage's first terminal error and admission boundary."""
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.error=None
+
+    def admit(self):
+        with self.lock:
+            if self.error is not None: raise ReplayStageCancelled('Replay stage cancelled after sibling failure')
+
+    def cancel(self,error):
+        with self.lock:
+            if self.error is None and not isinstance(error,ReplayStageCancelled): self.error=error
 
 @dataclass(frozen=True, slots=True)
 class ReplayBuildConfig:
@@ -89,6 +108,7 @@ class ReplayBuilder:
         self.generator=generator
         self.config=config or ReplayBuildConfig()
         self._record_failure=lambda *args: None
+        self._admit_generation=None
 
     @property
     def input_reserve(self):
@@ -120,6 +140,13 @@ class ReplayBuilder:
     def validation_diagnostics(self,root):
         return diagnostic_binding(self,root,'replay')
 
+    @contextmanager
+    def generation_cancellation(self,cancellation):
+        previous=self._admit_generation
+        self._admit_generation=cancellation.admit
+        try: yield
+        finally: self._admit_generation=previous
+
     def _synthesis_prompt(self,graph_slice,records,phase):
         return render_replay_prompt(graph_slice,records,phase=phase,max_output_chars=self.config.max_output_chars,
             synthesis_packing={'policy':SYNTHESIS_PACKING_POLICY,'max_chars':self.synthesis_evidence_limit,
@@ -139,6 +166,7 @@ class ReplayBuilder:
             return payload
         return validated_response(self.generator,REPLAY_SYSTEM,prompt,validate,self._record_failure,
             build_feedback,self.config.max_input_chars-len(REPLAY_SYSTEM),stage='replay',
+            admit_generation=self._admit_generation,
             request_context={'replay_phase':phase,'window_id':graph_slice.window.window_id,'page_id':page_id})
 
     @property
