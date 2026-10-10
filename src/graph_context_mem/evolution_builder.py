@@ -12,6 +12,7 @@ from .derived_models import ReplayEntry, ProjectEvolution, DecisionThread, Windo
 from .generation import TextGenerator
 from .prompts import EVOLUTION_SYSTEM
 
+EVOLUTION_INPUT_CONTRACT = 'evolution-current-window-v1'
 STATUSES = {'open', 'decided', 'implemented', 'revised', 'rejected', 'superseded'}
 SEMANTIC_RELATIONS = {'continues','branches','merges','supplements','revises',
     'conflicts','depends_on','blocks','transitions','supports','contradicts','resolves'}
@@ -109,7 +110,8 @@ def _bounded_prompts(payload, budget):
     if len(source)<=budget:
         yield source
         return
-    header={'entries':[{'entry_id':e['entry_id'],'window_id':e['window_id'],
+    header={'current_window_id':payload['current_window_id'],
+        'entries':[{'entry_id':e['entry_id'],'window_id':e['window_id'],
         'evidence_node_ids':e['evidence_node_ids']} for e in payload['entries']],
         'project_catalog':[{'project_id':p['project_id']} for p in payload['project_catalog']],
         'decision_catalog':[{'decision_id':d['decision_id'],'project_id':d['project_id']} for d in payload['decision_catalog']],
@@ -259,7 +261,8 @@ class EvolutionBuilder:
     def cache_signature(self):
         signature=getattr(self.generator,'cache_signature',None)
         if callable(signature): signature=signature()
-        return {'generator':signature,'recovery_policy':RECOVERY_POLICY,'input_reserve':INPUT_RESERVE}
+        return {'generator':signature,'recovery_policy':RECOVERY_POLICY,'input_reserve':INPUT_RESERVE,
+            'input_contract':EVOLUTION_INPUT_CONTRACT}
 
     @contextmanager
     def validation_diagnostics(self,root):
@@ -311,7 +314,7 @@ class EvolutionBuilder:
                 ds=[v for v in candidates if isinstance(v,DecisionThread)]
                 ws={entry.window_id}; ns=set(entry.evidence_node_ids)
                 for v in candidates: ws.update(v.window_ids); ns.update(v.evidence_node_ids)
-                return {'entries':[asdict(e) for e in batch],
+                return {'current_window_id':entry.window_id,'entries':[asdict(e) for e in batch],
                     'project_catalog':[sketch_project(p) for p in ps],
                     'decision_catalog':[sketch_decision(d) for d in ds],
                     'topology':[asdict(r) for r in window_relations if r.from_id in ws and r.to_id in ws],
