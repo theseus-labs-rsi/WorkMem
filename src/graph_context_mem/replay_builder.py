@@ -15,14 +15,21 @@ from .prompts import REPLAY_SYSTEM, PROMPT_VERSION, render_replay_prompt, replay
 from .evolution_recovery import (GeneratedOutputValidationError, validated_response,
     diagnostic_binding, build_feedback, INPUT_RESERVE, REPLAY_RECOVERY_POLICY)
 
+SYNTHESIS_PACKING_POLICY='output-aware-evidence-packing-v1'
+SYNTHESIS_EVIDENCE_FLOOR=1024
+SYNTHESIS_OUTPUT_DIVISOR=2
+MIN_REPLAY_INPUT_CHARS=1500
+SYNTHESIS_INPUT_POLICY='bounded-legacy-synthesis-feedback-reserve-v1'
+
 @dataclass(frozen=True, slots=True)
 class ReplayBuildConfig:
     max_input_chars: int = 32000
     page_chars: int = 8000
     max_output_chars: int = 16000
     max_merge_rounds: int = 8
+    synthesis_evidence_chars: int | None = None
     def __post_init__(self):
-        if self.page_chars < 1 or self.max_input_chars < 1500 or self.max_output_chars < 1 or self.max_merge_rounds < 1:
+        if self.page_chars < 1 or self.max_input_chars < MIN_REPLAY_INPUT_CHARS or self.max_output_chars < 1 or self.max_merge_rounds < 1 or (self.synthesis_evidence_chars is not None and self.synthesis_evidence_chars < 1):
             raise ValueError('Invalid Replay prompt budget')
 
 def _digest(value):
@@ -94,11 +101,29 @@ class ReplayBuilder:
     def request_input_limit(self):
         return self.config.max_input_chars-self.input_reserve
 
+    @property
+    def synthesis_evidence_limit(self):
+        configured=self.config.synthesis_evidence_chars
+        return configured if configured is not None else max(SYNTHESIS_EVIDENCE_FLOOR,self.config.max_output_chars//SYNTHESIS_OUTPUT_DIVISOR)
+
+    @property
+    def synthesis_input_reserve(self):
+        # Preserve page packing and its legacy reserve. Synthesis alone reserves
+        # half the capacity above the minimum valid input envelope for feedback.
+        # Actual complete feedback still fails closed if it cannot fit.
+        return self.input_reserve or min(INPUT_RESERVE,max(0,(self.config.max_input_chars-MIN_REPLAY_INPUT_CHARS)//2))
+
+    @property
+    def synthesis_input_limit(self):
+        return self.config.max_input_chars-self.synthesis_input_reserve
+
     def validation_diagnostics(self,root):
         return diagnostic_binding(self,root,'replay')
 
     def _synthesis_prompt(self,graph_slice,records,phase):
-        return render_replay_prompt(graph_slice,records,phase=phase,max_output_chars=self.config.max_output_chars)
+        return render_replay_prompt(graph_slice,records,phase=phase,max_output_chars=self.config.max_output_chars,
+            synthesis_packing={'policy':SYNTHESIS_PACKING_POLICY,'max_chars':self.synthesis_evidence_limit,
+                'measurement':'len(json.dumps(evidence, ensure_ascii=False, separators=(",", ":")))'})
 
     def _generate(self, prompt, graph_slice, *, allowed_ids, phase, page_id):
         if len(REPLAY_SYSTEM)+len(prompt)>self.config.max_input_chars:
@@ -125,7 +150,11 @@ class ReplayBuilder:
         # Explicit signature contract: callers provide only nonsecret model/provider fields.
         return {'generator':signature,'prompt':REPLAY_SYSTEM,'version':PROMPT_VERSION,'config':asdict(self.config),
             'recovery_policy':REPLAY_RECOVERY_POLICY,'output_contract':'serialized-json-chars-v1',
-            'input_budget':{'policy':'bounded-feedback-reserve-v1','reserve':self.input_reserve}}
+            'input_budget':{'policy':'bounded-feedback-reserve-v1','reserve':self.input_reserve,
+                'synthesis':{'policy':SYNTHESIS_INPUT_POLICY,'reserve':self.synthesis_input_reserve,
+                    'limit':self.synthesis_input_limit}},
+            'synthesis_packing':{'policy':SYNTHESIS_PACKING_POLICY,'default_output_divisor':SYNTHESIS_OUTPUT_DIVISOR,
+                'minimum_chars':SYNTHESIS_EVIDENCE_FLOOR,'max_evidence_chars':self.synthesis_evidence_limit}}
 
     def _pages(self, graph_slice):
         """Pack short values while advancing through every long-value character."""
@@ -175,15 +204,19 @@ class ReplayBuilder:
             for node_id in channel.member_node_ids:
                 yield {'channel_id':channel.node_id,'member_node_id':node_id}
 
+    def _synthesis_fits(self, graph_slice, records, phase):
+        return (len(json.dumps(records,ensure_ascii=False,separators=(',', ':')))<=self.synthesis_evidence_limit
+            and len(REPLAY_SYSTEM)+len(self._synthesis_prompt(graph_slice,records,phase))<=self.synthesis_input_limit)
+
     def _synthesis_batches(self, graph_slice, records, *, phase='window'):
         batch=[]
         for record in records:
             candidate=batch+[record]
-            if len(REPLAY_SYSTEM)+len(self._synthesis_prompt(graph_slice,candidate,phase))<=self.request_input_limit:
+            if self._synthesis_fits(graph_slice,candidate,phase):
                 batch=candidate
                 continue
             if batch: yield batch
-            if len(REPLAY_SYSTEM)+len(self._synthesis_prompt(graph_slice,[record],phase))<=self.request_input_limit:
+            if self._synthesis_fits(graph_slice,[record],phase):
                 batch=[record]
                 continue
             # Large model outputs are split as text with explicit original IDs;
@@ -191,11 +224,14 @@ class ReplayBuilder:
             serialized=json.dumps(record,ensure_ascii=False,separators=(',', ':'))
             offset=0
             while offset<len(serialized):
-                length=min(self.config.page_chars,len(serialized)-offset)
+                length=min(self.config.page_chars,self.synthesis_evidence_limit,len(serialized)-offset)
                 part={'record_node_ids':record.get('evidence_node_ids',[]),'record_offset':offset,'record_text':serialized[offset:offset+length]}
-                while len(REPLAY_SYSTEM)+len(self._synthesis_prompt(graph_slice,[part],phase))>self.request_input_limit:
+                # IDs and offsets are never shortened to manufacture capacity.
+                if not self._synthesis_fits(graph_slice,[dict(part,record_text='')],phase):
+                    raise ValueError('Synthesis metadata exceeds evidence or prompt budget')
+                while not self._synthesis_fits(graph_slice,[part],phase):
                     length//=2
-                    if not length: raise ValueError('Synthesis metadata exceeds prompt budget')
+                    if not length: raise ValueError('Synthesis metadata exceeds evidence or prompt budget')
                     part['record_text']=serialized[offset:offset+length]
                 yield [part]
                 offset+=length
