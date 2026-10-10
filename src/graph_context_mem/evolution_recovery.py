@@ -172,7 +172,7 @@ def _safe_value(value):
 
 _SECRET_FIELDS={'apikey','key','authorization','auth','password','passwd','secret','token',
     'accesstoken','refreshtoken','credential','credentials','headers','environment','env','client'}
-_ASSIGNMENT_PREFIX=re.compile(r'''(?<!\w)(?P<label>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s:=,;{}\[\]"']+(?:[ \t]+[^\s:=,;{}\[\]"']+)*)\s*[:=]\s*''')
+_ASSIGNMENT_PREFIX=re.compile(r'''(?<!\w)(?P<label>(?P<escape>\\+)(?P<quote>["'])(?:\\.|[^"'\\])*?(?P=escape)(?P=quote)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s:=,;{}\[\]"']+(?:[ \t]+[^\s:=,;{}\[\]"']+)*)\s*[:=]\s*''')
 
 def _is_secret_field(label):
     return ''.join(c for c in label.lower() if c.isalnum()) in _SECRET_FIELDS or any(
@@ -280,6 +280,24 @@ class FailureRecorder:
                 else self._redact(v)) for k,v in value.items()}
         return value
 
+    def _redact_json_strings(self,text):
+        """Redact complete string tokens as data even in a broken HTTP envelope."""
+        decoder=json.JSONDecoder(); parts=[]; copied=cursor=0
+        while (start:=text.find('"',cursor))!=-1:
+            try: value,end=decoder.raw_decode(text,start)
+            except json.JSONDecodeError:
+                cursor=start+1
+                continue
+            # Every strict string decode removes its delimiters/escape layer.
+            # Nested encoded labels become ordinary assignment labels in turn.
+            redacted=self._redact_json_strings(value)
+            if redacted!=value:
+                parts.extend((text[copied:start],json.dumps(redacted,ensure_ascii=False)))
+                copied=end
+            cursor=end
+        parts.append(text[copied:])
+        return self._redact(''.join(parts))
+
     def record(self,envelope,response,error,attempt):
         context=getattr(error,'_diagnostic_context',{})
         stage=context.get('stage',self.stage)
@@ -297,7 +315,7 @@ class FailureRecorder:
             diagnostic=error.private_diagnostic
             body=diagnostic['http_response_body']
             try: parsed_body=json.loads(body)
-            except ValueError: pass
+            except ValueError: body=self._redact_json_strings(body)
             else:
                 # Redact decoded JSON string values before encoding them again;
                 # escaped field labels in the original text are not plain labels.
