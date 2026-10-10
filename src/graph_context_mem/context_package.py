@@ -103,6 +103,7 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
             entry.update(use_scope='current_task',globally_promoted=False,
                 promotion_state=match.item.get('promotion_state','task_local'),uncertainty='unpromoted candidate')
         if key=='memory':
+            entry.update(memory_card_metadata(match.item))
             entry['lifecycle']=match.item.get('lifecycle','active')
             contradictions=match.item.get('contradiction_candidate_ids',())
             if contradictions:

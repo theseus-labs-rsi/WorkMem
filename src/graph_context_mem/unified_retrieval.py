@@ -105,7 +105,7 @@ class UnifiedRetriever:
                 item=self.catalog.get(key); score=entry['score']; uncertain=False
                 if lane.startswith(('memory:','candidate:')): score,uncertain=memory_score(item,profile,score,cutoff)
                 elif lane=='project': score*=1. if item.get('object_id') in profile.project_ids else .8
-                elif lane=='decision': score*=1. if item.get('status') in ('accepted','active','resolved') else .8
+                elif lane=='decision': score*=1. if item.get('status') in ('open','decided','implemented','revised') else .8
                 matches.append(UnifiedMatch(item.get('object_id',key),key,lane,score,item,
                     tuple(item.get('evidence_node_ids',())),entry['lexical_rank'],entry['semantic_rank'],uncertain))
             grouped[lane]=tuple(sorted(matches,key=lambda m:(-m.score,m.item_id))[:budget.top_k])
