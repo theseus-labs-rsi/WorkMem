@@ -2,7 +2,41 @@
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
+from collections.abc import Mapping
+from types import MappingProxyType
+from pydantic import BaseModel, ConfigDict
 from .memory.models import MemoryKind
+
+
+class TaskContext(BaseModel):
+    """MCP input schema for explicit task requirements, never retrieval hints."""
+    model_config = ConfigDict(extra='forbid', strict=True)
+    entities: list[str] = []
+    project_ids: list[str] = []
+    task_types: list[str] = []
+    stage: str | None = None
+    deliverable_type: str | None = None
+    audience: str | None = None
+
+
+def freeze_task_context(context):
+    if context is None:
+        return None
+    if isinstance(context, TaskContext):
+        context = context.model_dump(exclude_unset=True)
+    if not isinstance(context, Mapping) or set(context)-set(TaskContext.model_fields):
+        raise ValueError('task_context must contain only the six task dimensions')
+    result = {}
+    for key, value in context.items():
+        if key in ('entities', 'project_ids', 'task_types'):
+            if not isinstance(value, (list, tuple)) or any(not isinstance(v, str) or not v.strip() for v in value):
+                raise ValueError('task_context list dimensions require nonempty strings')
+            result[key] = tuple(value)
+        else:
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError('task_context scalar dimensions require a nonempty string or null')
+            result[key] = value
+    return MappingProxyType(result)
 
 @dataclass(frozen=True, slots=True)
 class TaskProfile:
@@ -38,8 +72,10 @@ class UnifiedSearchRequest:
     memory_kinds: tuple[MemoryKind,...] = ()
     top_k: int = 12
     max_chars: int = 8000
+    task_context: Mapping[str,Any] | None = None
 
     def __post_init__(self):
+        object.__setattr__(self, 'task_context', freeze_task_context(self.task_context))
         if not self.query.strip() or self.top_k < 1 or self.max_chars < 2:
             raise ValueError('Nonempty query, positive top_k and max_chars >= 2 required')
         for value in (self.reference_time,self.start_date,self.end_date):

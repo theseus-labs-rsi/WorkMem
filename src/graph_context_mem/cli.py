@@ -148,6 +148,8 @@ def build_parser() -> argparse.ArgumentParser:
     query.add_argument('--top-k', type=int, default=12)
     query.add_argument('--max-chars', type=int, default=8_000)
     query.add_argument('--memory-kinds', help='Comma-separated Memory kinds')
+    query.add_argument('--task-context', type=json.loads,
+        help='JSON object of actual task entities/project_ids/task_types/stage/deliverable_type/audience')
 
     subparsers.add_parser("serve", help="Run the stdio MCP Server")
     ingest = subparsers.add_parser('ingest-agent-run', help='Snapshot a completed Agent turn without model initialization')
@@ -228,7 +230,7 @@ def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProv
         service = GraphContextService.from_settings(settings, embedding_provider=provider)
         _emit(service.query_workspace(query=args.query, reference_time=args.reference_time,
             start_date=args.start_date, end_date=args.end_date, top_k=args.top_k,
-            max_chars=args.max_chars, memory_kinds=_split_csv(args.memory_kinds)))
+            max_chars=args.max_chars, memory_kinds=_split_csv(args.memory_kinds), task_context=args.task_context))
         return 0
     raise AssertionError(f"Unhandled command: {args.command}")
 

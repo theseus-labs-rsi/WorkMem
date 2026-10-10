@@ -53,10 +53,11 @@ class UnifiedRetriever:
     def search(self,request):
         cutoff=request.reference_time or date.today().isoformat()
         profile,plan=self.router.plan(request.query,reference_time=cutoff,top_k=request.top_k,
-            max_chars=request.max_chars,start_date=request.start_date,end_date=request.end_date,memory_kinds=request.memory_kinds)
+            max_chars=request.max_chars,start_date=request.start_date,end_date=request.end_date,memory_kinds=request.memory_kinds,
+            task_context=request.task_context)
         end=min(cutoff,profile.end_date) if profile.end_date else cutoff
         vector=self.provider.embed([request.query])[0]
-        grouped={}; unknown=[]; counts={}; raw_result=None
+        grouped={}; unknown=[]; counts={}; raw_result=None; candidate_exclusions={}
         canonical_ids=self.catalog.eligible_ids(as_of=cutoff,lanes={'memory:'+k.value for k in profile.requested_memory_kinds})
         represented={cid for key in canonical_ids for field in ('support_candidate_ids','contradiction_candidate_ids')
             for cid in self.catalog.get(key).get(field,())}
@@ -79,6 +80,17 @@ class UnifiedRetriever:
             if lane.startswith('memory:'):
                 eligible={key for key in eligible if scope_match(self.catalog.get(key).get('scope',{}),profile)[0]>0}
             if lane.startswith('candidate:'):
+                # Aggregate diagnostics over historical eligible rows only.
+                # No excluded candidate or future identity is exported.
+                for key in eligible:
+                    item=self.catalog.get(key)
+                    factor,uncertain=scope_match(item.get('scope',{}),profile)
+                    reason=('represented_by_memory' if item['object_id'] in represented else
+                        'undeclared_scope' if not any(item.get('scope',{}).values()) else
+                        'scope_mismatch' if factor==0 else
+                        'missing_task_dimensions' if uncertain else
+                        'expired' if item.get('valid_to') and item['valid_to']<cutoff else None)
+                    if reason: candidate_exclusions[reason]=candidate_exclusions.get(reason,0)+1
                 # Candidates apply only inside a fully known, declared scope.
                 # Matching cannot confer promotion or revive withdrawn evidence.
                 eligible={key for key in eligible if
@@ -130,6 +142,9 @@ class UnifiedRetriever:
                 if path.to_node_id not in seen:
                     seen.add(path.to_node_id); handles.append({'tool':'read_evidence','node_id':path.to_node_id,'offset':0,'reference_time':cutoff})
         coverage={'eligible_counts':counts,'uncertain_scope_ids':unknown,
+            'missing_task_dimensions':[key for key in ('entities','project_ids','task_types','stage','deliverable_type','audience')
+                if not getattr(profile,key)],
+            'candidate_exclusion_reasons':candidate_exclusions,
             'empty_lanes':[lane for lane,matches in grouped.items() if not matches],
             'raw_available':self.raw_retriever is not None}
         package=build_unified_package(profile=profile,plan=plan,lane_matches=grouped,coverage=coverage,

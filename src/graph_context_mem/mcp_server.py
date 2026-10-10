@@ -23,7 +23,7 @@ from .retrieval import HybridRetriever, SearchRequest
 from .artifact_store import DerivedArtifactStore
 from .derived_index import DerivedCatalog
 from .memory.models import MemoryKind
-from .query_models import UnifiedSearchRequest
+from .query_models import UnifiedSearchRequest, TaskContext
 from .unified_retrieval import UnifiedRetriever
 
 
@@ -235,12 +235,13 @@ class GraphContextService:
     def query_workspace(self, *, query: str, reference_time: str | None = None,
                         start_date: str | None = None, end_date: str | None = None,
                         top_k: int = 12, max_chars: int = 8_000,
-                        memory_kinds: list[str] | None = None) -> dict[str, Any]:
+                        memory_kinds: list[str] | None = None,
+                        task_context: dict[str, Any] | None = None) -> dict[str, Any]:
         cutoff = self._cutoff(reference_time) or date.today().isoformat()
         graph = self._graph_at(cutoff)
         request = UnifiedSearchRequest(query=query, reference_time=cutoff, start_date=start_date,
             end_date=end_date, top_k=top_k, max_chars=max_chars,
-            memory_kinds=tuple(MemoryKind(kind) for kind in memory_kinds or ()))
+            memory_kinds=tuple(MemoryKind(kind) for kind in memory_kinds or ()), task_context=task_context)
         # An empty public index supplies the same unified path for legacy builds.
         derived_index = self.derived_index or GraphIndex(run_id=graph.run_id, fingerprint='', records={})
         result = UnifiedRetriever(derived_index=derived_index, catalog=self._grounded_catalog(),
@@ -248,12 +249,14 @@ class GraphContextService:
         return result.context_package.to_dict()
 
     def search_memory(self, *, query: str, memory_kinds: list[str] | None = None,
-                      reference_time: str | None = None, top_k: int = 8) -> dict[str, Any]:
+                      reference_time: str | None = None, top_k: int = 8,
+                      task_context: dict[str, Any] | None = None) -> dict[str, Any]:
         cutoff = self._cutoff(reference_time) or date.today().isoformat()
         derived_index = self.derived_index or GraphIndex(run_id=self.graph.run_id, fingerprint='', records={})
         result = UnifiedRetriever(derived_index=derived_index, catalog=self._grounded_catalog(),
             provider=self.embedding_provider).search(UnifiedSearchRequest(query=query, reference_time=cutoff,
-                memory_kinds=tuple(MemoryKind(kind) for kind in memory_kinds or ()), top_k=top_k))
+                memory_kinds=tuple(MemoryKind(kind) for kind in memory_kinds or ()), top_k=top_k,
+                task_context=task_context))
         memory = [{**row, **_memory_card_metadata(self.catalog.get(row['handle']['object_id']))}
                   for row in result.context_package.to_dict()['memory']]
         return {'reference_time': cutoff, 'memory': memory,
@@ -477,19 +480,23 @@ def create_server(
         description="Hybrid retrieval and evidence expansion over Graph2.0 artifacts.",
     )
 
-    @server.tool(description='Query layered workspace memory; inspect coverage before drilling down.', structured_output=True)
+    @server.tool(description='Query layered workspace memory; inspect coverage before drilling down. Optional task_context supplies entities, project_ids, task_types, stage, deliverable_type and audience from actual task requirements. Unknown dimensions stay absent or null; never manufacture scope solely to recall a candidate.', structured_output=True)
     def query_workspace(query: str, reference_time: str | None = None,
                         start_date: str | None = None, end_date: str | None = None,
                         top_k: int = 12, max_chars: int = 8_000,
-                        memory_kinds: list[str] | None = None) -> dict[str, Any]:
+                        memory_kinds: list[str] | None = None,
+                        task_context: TaskContext | None = None) -> dict[str, Any]:
         arguments = dict(query=query, reference_time=reference_time, start_date=start_date,
-                         end_date=end_date, top_k=top_k, max_chars=max_chars, memory_kinds=memory_kinds)
+                         end_date=end_date, top_k=top_k, max_chars=max_chars, memory_kinds=memory_kinds,
+                         task_context=task_context.model_dump(exclude_unset=True) if task_context is not None else None)
         return trace_writer.call('query_workspace', arguments, lambda: service.query_workspace(**arguments))
 
-    @server.tool(description='Search typed fact, procedure, preference and experience Memory.', structured_output=True)
+    @server.tool(description='Search typed fact, procedure, preference and experience Memory. Optional task_context contains only actual task requirements for entities, project_ids, task_types, stage, deliverable_type and audience; never manufacture scope solely to recall a candidate.', structured_output=True)
     def search_memory(query: str, memory_kinds: list[str] | None = None,
-                      reference_time: str | None = None, top_k: int = 8) -> dict[str, Any]:
-        arguments = dict(query=query, memory_kinds=memory_kinds, reference_time=reference_time, top_k=top_k)
+                      reference_time: str | None = None, top_k: int = 8,
+                      task_context: TaskContext | None = None) -> dict[str, Any]:
+        arguments = dict(query=query, memory_kinds=memory_kinds, reference_time=reference_time, top_k=top_k,
+            task_context=task_context.model_dump(exclude_unset=True) if task_context is not None else None)
         return trace_writer.call('search_memory', arguments, lambda: service.search_memory(**arguments))
 
     @server.tool(description='Read full Replay entry by canonical or immutable version handle, with Unicode JSON pagination.', structured_output=True)

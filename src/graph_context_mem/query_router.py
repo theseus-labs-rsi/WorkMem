@@ -5,15 +5,47 @@ import json
 import re
 from .derived_index import LANES, DRILLDOWN_LANES
 from .memory.models import MemoryKind
-from .query_models import TaskProfile,LaneBudget,SearchPlan
+from .query_models import TaskProfile,LaneBudget,SearchPlan,freeze_task_context
 from .prompts import TASK_PROFILE_SYSTEM
+
+
+# These aliases interpret actual task wording. Eligible historical labels decide
+# which spelling is returned; their mere presence never supplies task values.
+_LABEL_ALIASES = {
+    'drafting': ('drafting', 'draft', '起草', '撰写', '草拟'),
+    'review': ('review', 'reviewing', '审阅', '评审', '审核'),
+    'planning': ('planning', 'plan', '规划', '计划'),
+    'report': ('report', '报告', '汇报', '总结'),
+    'leadership': ('leadership', '领导'),
+    'team': ('team', '团队', '项目组'),
+    'email': ('email', '邮件'),
+    'presentation': ('presentation', 'slides', '演示文稿', '幻灯片'),
+}
+
+
+def _mentioned(label, query):
+    normalized = re.sub(r'[_-]+', ' ', label.casefold())
+    return bool(normalized and (re.search(r'(?<!\w)'+re.escape(normalized)+r'(?!\w)', query)
+        if normalized.isascii() else normalized in query))
+
+
+def _scalar_label(labels, query, defaults=()):
+    def aliases(label):
+        return next((terms for terms in _LABEL_ALIASES.values()
+            if label.casefold() in terms), (label,))
+    matches = [label for label in dict.fromkeys(labels) if any(_mentioned(alias, query)
+        for alias in aliases(label))]
+    if not matches and defaults:
+        return _scalar_label(defaults,query)
+    return matches[0] if len(matches) == 1 else None
 
 class QueryRouter:
     def __init__(self, *, catalog=None, generator=None):
         self.catalog, self.generator = catalog, generator
 
     def plan(self, query, *, reference_time=None, top_k=12, max_chars=8000,
-             start_date=None, end_date=None, memory_kinds=()):
+             start_date=None, end_date=None, memory_kinds=(), task_context=None):
+        context = freeze_task_context(task_context)
         cutoff=reference_time or date.today().isoformat()
         date.fromisoformat(cutoff)
         for value in (start_date,end_date):
@@ -21,20 +53,32 @@ class QueryRouter:
         if start_date and end_date and start_date>end_date: raise ValueError('Inverted explicit date range')
         eligible=self.catalog.eligible_ids(as_of=cutoff,lanes=LANES|DRILLDOWN_LANES) if self.catalog else set()
         inventory=[self.catalog.get(key) for key in sorted(eligible)] if self.catalog else []
+        inventory=[item for item in inventory if
+            (not item.get('valid_from') or item['valid_from'] <= cutoff) and
+            (not item.get('valid_to') or item['valid_to'] >= cutoff)]
+        known_projects={item['object_id'] for item in inventory if item['lane']=='project'}
+        known_entities={item['object_id'] for item in inventory}
+        labels={key:[] for key in ('stages','deliverable_types','audiences')}
+        for item in inventory:
+            known_projects.update(item.get('scope',{}).get('project_ids',()))
+            known_entities.update(item.get('scope',{}).get('entity_ids',()))
+            for key in labels: labels[key].extend(item.get('scope',{}).get(key,()))
+        if context:
+            for key,known in (('project_ids',known_projects),('entities',known_entities)):
+                if set(context.get(key,()))-known:
+                    raise ValueError('task_context contains an unknown or ineligible '+key+' identity')
         projects=[]; entities=[]; scoped_tasks=[]; direct=bool(re.search(r'\d{4}-\d{2}-\d{2}|(?:node|doc|im|meeting)[_:-]\w+',query,re.I))
-        q=query.casefold()
+        q=re.sub(r'[_-]+',' ',query.casefold())
         for item in inventory:
             # Scope IDs are known identities too; word boundaries prevent
             # a short ID such as A from matching the word "Plan".
             for dimension,target in (('project_ids',projects),('entity_ids',entities),('task_types',scoped_tasks)):
                 for identity in item.get('scope',{}).get(dimension,()):
-                    normalized=re.sub(r'[_-]+',' ',identity.casefold())
-                    if normalized and re.search(r'(?<!\w)'+re.escape(normalized)+r'(?!\w)',q): target.append(identity)
+                    if _mentioned(identity,q): target.append(identity)
             names=[item.get(k) for k in ('name','title','object_id')]
             names.extend(item.get('aliases',()))
             if any(isinstance(name,str) and name and
-                   (bool(re.search(r'(?<!\w)'+re.escape(name.casefold())+r'(?!\w)',q))
-                    if name.isascii() else name.casefold() in q) for name in names):
+                   _mentioned(name,q) for name in names):
                 direct=True
                 identity=item.get('object_id')
                 if item['lane']=='project': projects.append(identity)
@@ -44,8 +88,9 @@ class QueryRouter:
         profile=TaskProfile(intent='report' if report else 'plan' if planning else 'retrieve',
             project_ids=tuple(dict.fromkeys(projects)),entities=tuple(dict.fromkeys(entities)),
             start_date=start_date,end_date=end_date,task_types=tuple(dict.fromkeys((['report'] if report else ['plan'] if planning else [])+scoped_tasks)),
-            deliverable_type='report' if report else None,
-            audience='leadership' if any(w in q for w in ('leadership','领导')) else None)
+            stage=_scalar_label(labels['stages'],q),
+            deliverable_type=_scalar_label(labels['deliverable_types'],q,('report',)),
+            audience=_scalar_label(labels['audiences'],q,('leadership',)))
         if self.generator:
             try:
                 sketches=[{k:v for k,v in item.items() if k in ('object_id','lane','name','title','aliases')} for item in inventory]
@@ -55,9 +100,7 @@ class QueryRouter:
                 for key in ('entities','project_ids','task_types','requested_memory_kinds'):
                     if not isinstance(values[key],(tuple,list)) or any(not isinstance(v,str) for v in values[key]): raise ValueError('Invalid profile list')
                     values[key]=tuple(values[key])
-                known={item.get('object_id') for item in inventory}
-                if (set(values['entities'])|set(values['project_ids']))-known: raise ValueError('Unknown profile identity')
-                known_projects={item.get('object_id') for item in inventory if item['lane']=='project'}
+                if set(values['entities'])-known_entities: raise ValueError('Unknown profile identity')
                 if set(values['project_ids'])-known_projects: raise ValueError('Invalid project identity')
                 for key in ('start_date','end_date'):
                     if values[key] is not None: date.fromisoformat(values[key])
@@ -68,6 +111,8 @@ class QueryRouter:
                 profile=TaskProfile(**values)
             except Exception:
                 profile=replace(profile,requested_memory_kinds=tuple(MemoryKind))
+        if context is not None:
+            profile=replace(profile,**context)
         if memory_kinds: profile=replace(profile,requested_memory_kinds=tuple(MemoryKind(k) for k in memory_kinds))
         # The caller's explicit dates dominate generated dates.
         merged_start=start_date or profile.start_date
