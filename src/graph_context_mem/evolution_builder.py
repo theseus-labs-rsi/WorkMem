@@ -12,7 +12,7 @@ from .derived_models import ReplayEntry, ProjectEvolution, DecisionThread, Windo
 from .generation import TextGenerator
 from .prompts import EVOLUTION_SYSTEM
 
-EVOLUTION_INPUT_CONTRACT = 'evolution-current-window-v1'
+EVOLUTION_INPUT_CONTRACT = 'evolution-current-window-owner-catalog-v2'
 STATUSES = {'open', 'decided', 'implemented', 'revised', 'rejected', 'superseded'}
 SEMANTIC_RELATIONS = {'continues','branches','merges','supplements','revises',
     'conflicts','depends_on','blocks','transitions','supports','contradicts','resolves'}
@@ -310,12 +310,19 @@ class EvolutionBuilder:
                 or set(d.evidence_node_ids).intersection(entry.evidence_node_ids)
                 or predecessor_windows.intersection(d.window_ids)]
             def make_payload(candidates):
-                ps=[v for v in candidates if isinstance(v,ProjectEvolution)]
+                ps={v.project_id:v for v in candidates if isinstance(v,ProjectEvolution)}
                 ds=[v for v in candidates if isinstance(v,DecisionThread)]
+                # Close only this page's direct decision-owner dependencies from
+                # the cutoff-visible state, before packing or fragmenting it.
+                for decision in ds:
+                    if not decision.project_id: continue
+                    owner=projects.get(decision.project_id)
+                    if owner is None: raise ValueError('unavailable decision owner in evolution catalog')
+                    ps.setdefault(owner.project_id,owner)
                 ws={entry.window_id}; ns=set(entry.evidence_node_ids)
-                for v in candidates: ws.update(v.window_ids); ns.update(v.evidence_node_ids)
+                for v in (*ps.values(),*ds): ws.update(v.window_ids); ns.update(v.evidence_node_ids)
                 return {'current_window_id':entry.window_id,'entries':[asdict(e) for e in batch],
-                    'project_catalog':[sketch_project(p) for p in ps],
+                    'project_catalog':[sketch_project(p) for p in ps.values()],
                     'decision_catalog':[sketch_decision(d) for d in ds],
                     'topology':[asdict(r) for r in window_relations if r.from_id in ws and r.to_id in ws],
                     'known_windows':sorted(ws),'known_evidence':sorted(ns)}
