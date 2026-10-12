@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta, timezone
 from dataclasses import replace
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 from mcp.server import MCPServer
+from pydantic import StrictInt
 
 from .config import GraphContextSettings
 from .context_package import ContextPackageBuilder
@@ -25,6 +27,8 @@ from .derived_index import DerivedCatalog
 from .memory.models import MemoryKind
 from .query_models import UnifiedSearchRequest, TaskContext
 from .unified_retrieval import UnifiedRetriever
+from .navigation_snapshot import NavigationSnapshot, load_navigation_snapshot
+from .navigation import Navigation
 
 
 class TraceWriter:
@@ -121,18 +125,83 @@ def _memory_card_metadata(item: dict[str, Any]) -> dict[str, Any]:
 class GraphContextService:
     def __init__(self, graph: GraphData, index: GraphIndex, embedding_provider: EmbeddingProvider,
                  *, catalog: DerivedCatalog | None = None, derived_index: GraphIndex | None = None,
-                 reference_time: str | None = None) -> None:
+                 reference_time: str | None = None, navigation_snapshot: NavigationSnapshot | None = None,
+                 navigation_diagnostics: tuple[str, ...] = ()) -> None:
         self.graph = graph
         self.index = index
         self.embedding_provider = embedding_provider
         self.retriever = HybridRetriever(index, graph)
         self.package_builder = ContextPackageBuilder(graph)
-        self.catalog = catalog or DerivedCatalog({})
+        if navigation_snapshot is not None and catalog is not None and (
+                catalog.items != navigation_snapshot.catalog.items or
+                catalog.active_candidate_ids != navigation_snapshot.catalog.active_candidate_ids):
+            raise ValueError('Catalog does not match authoritative navigation snapshot publication')
+        self._legacy_catalog = (catalog or DerivedCatalog({})) if navigation_snapshot is None else None
         self.derived_index = derived_index
         self.reference_time = reference_time
         if reference_time is not None:
             date.fromisoformat(reference_time)
         self.derived_status = 'ready' if derived_index is not None else 'not_built'
+        if navigation_snapshot is not None and navigation_snapshot.run_id != graph.run_id:
+            raise ValueError('Navigation snapshot run identifier does not match graph')
+        self.navigation_snapshot = navigation_snapshot
+        self.navigation_diagnostics = tuple(navigation_diagnostics)
+        self._navigation_state = Navigation(self, navigation_snapshot, navigation_diagnostics)
+
+    @property
+    def navigation_snapshot(self):
+        return self._navigation_snapshot
+
+    @navigation_snapshot.setter
+    def navigation_snapshot(self, value):
+        if (hasattr(self, '_navigation_snapshot') and value is not self._navigation_snapshot
+                and self.derived_index is not None):
+            raise ValueError('Cannot replace navigation snapshot with a derived index; construct a fresh service from the complete publication')
+        self._navigation_snapshot = value
+
+    def _publication_catalog(self):
+        """Internal navigation, detail and search retain one captured authority."""
+        if self.navigation_snapshot is not None:
+            return self._navigation().catalog
+        if self._legacy_catalog is None:
+            self._legacy_catalog = DerivedCatalog({})
+        return self._legacy_catalog
+
+    @property
+    def catalog(self):
+        """Detach snapshot-backed public access; preserve legacy writable access."""
+        selected = self._publication_catalog()
+        return deepcopy(selected) if self.navigation_snapshot is not None else selected
+
+    @catalog.setter
+    def catalog(self, value):
+        if self.navigation_snapshot is not None:
+            raise ValueError('Replace navigation_snapshot to change the authoritative publication catalog')
+        self._legacy_catalog = value
+
+    def _navigation(self):
+        if self._navigation_state.snapshot is not self.navigation_snapshot:
+            if self.navigation_snapshot is not None and self.navigation_snapshot.run_id != self.graph.run_id:
+                raise ValueError('Navigation snapshot run identifier does not match graph')
+            self._navigation_state = Navigation(self, self.navigation_snapshot, self.navigation_diagnostics)
+            if self.navigation_snapshot is not None:
+                self._legacy_catalog = None
+        return self._navigation_state
+
+    def browse_index(self, *, kind: str, reference_time: str | None = None,
+                     start_date: str | None = None, end_date: str | None = None,
+                     granularity: str | None = None, memory_kinds: list[str] | None = None,
+                     task_context: dict | None = None, limit: int = 20,
+                     max_chars: int = 8000, cursor: str | None = None) -> dict:
+        return self._navigation().browse(kind=kind, reference_time=reference_time,
+            start_date=start_date, end_date=end_date, granularity=granularity, memory_kinds=memory_kinds,
+            task_context=task_context, limit=limit, max_chars=max_chars, cursor=cursor)
+
+    def expand_index(self, *, handle: str, relation: str,
+                     reference_time: str | None = None, task_context: dict | None = None,
+                     limit: int = 20, max_chars: int = 8000, cursor: str | None = None) -> dict:
+        return self._navigation().expand(handle=handle, relation=relation, reference_time=reference_time,
+            task_context=task_context, limit=limit, max_chars=max_chars, cursor=cursor)
 
     def _cutoff(self, requested: str | None) -> str | None:
         if requested is not None:
@@ -144,13 +213,14 @@ class GraphContextService:
         from .windowing import source_available_at
         return source_available_at(node, cutoff)
 
-    def _grounded_catalog(self):
+    def _grounded_catalog(self, catalog: DerivedCatalog | None = None):
         """Also gate legacy catalogs built before construction provenance checks."""
         from .windowing import source_available_date
+        selected = self._publication_catalog() if catalog is None else catalog
         dates={key:source_available_date(node) for key,node in self.graph.nodes.items()}
-        return DerivedCatalog({key:item for key,item in self.catalog.items.items()
+        return DerivedCatalog({key:item for key,item in selected.items.items()
             if all(dates.get(n) is not None and dates[n].isoformat()<=item['available_from']
-                   for n in item.get('evidence_node_ids',()))},active_candidate_ids=self.catalog.active_candidate_ids)
+                   for n in item.get('evidence_node_ids',()))},active_candidate_ids=selected.active_candidate_ids)
 
     def _graph_at(self, cutoff: str | None, *, topology_only: bool = False) -> GraphData:
         if cutoff is None:
@@ -188,8 +258,14 @@ class GraphContextService:
 
     @staticmethod
     def load_derived(settings: GraphContextSettings, graph: GraphData) -> tuple[DerivedCatalog | None, GraphIndex | None]:
+        catalog, index, _, _ = GraphContextService._load_published(settings, graph)
+        return catalog, index
+
+    @staticmethod
+    def _load_published(settings: GraphContextSettings, graph: GraphData):
         """Validate a complete published build without initializing model clients."""
         catalog, derived_index = None, None
+        snapshot, diagnostics = None, ()
         if settings.derived_root is not None:
             store = DerivedArtifactStore(settings.derived_root, graph.run_id)
             manifest = store.load_current_manifest()
@@ -213,7 +289,8 @@ class GraphContextService:
                 expected = manifest.provenance.get('construction_fingerprint')
                 if expected is not None and derived_index.fingerprint != expected:
                     raise ValueError('Derived index construction fingerprint does not match manifest')
-        return catalog, derived_index
+                snapshot, diagnostics = load_navigation_snapshot(store, build, manifest, catalog)
+        return catalog, derived_index, snapshot, diagnostics
 
     @classmethod
     def from_settings(cls, settings: GraphContextSettings,
@@ -225,12 +302,13 @@ class GraphContextService:
         graph = load_graph(settings.paths)
         index = GraphIndex.load(settings.index_path)
         provider = embedding_provider or OpenAICompatibleEmbeddingProvider(settings.embedding)
-        catalog, derived_index = cls.load_derived(settings, graph)
+        catalog, derived_index, snapshot, diagnostics = cls._load_published(settings, graph)
         from .feedback import merge_feedback_graph
         graph = merge_feedback_graph(graph, getattr(settings, 'feedback_root', None),
             getattr(settings, 'data_source_id', None), end_date=settings.reference_time)
         return cls(graph=graph, index=index, embedding_provider=provider, catalog=catalog,
-                   derived_index=derived_index, reference_time=settings.reference_time)
+                   derived_index=derived_index, reference_time=settings.reference_time,
+                   navigation_snapshot=snapshot, navigation_diagnostics=diagnostics)
 
     def query_workspace(self, *, query: str, reference_time: str | None = None,
                         start_date: str | None = None, end_date: str | None = None,
@@ -257,7 +335,7 @@ class GraphContextService:
             provider=self.embedding_provider).search(UnifiedSearchRequest(query=query, reference_time=cutoff,
                 memory_kinds=tuple(MemoryKind(kind) for kind in memory_kinds or ()), top_k=top_k,
                 task_context=task_context))
-        memory = [{**row, **_memory_card_metadata(self.catalog.get(row['handle']['object_id']))}
+        memory = [{**row, **_memory_card_metadata(self._publication_catalog().get(row['handle']['object_id']))}
                   for row in result.context_package.to_dict()['memory']]
         return {'reference_time': cutoff, 'memory': memory,
                 'candidates':result.context_package.to_dict().get('candidates',[]),
@@ -270,7 +348,7 @@ class GraphContextService:
         cutoff = self._cutoff(reference_time) or date.today().isoformat()
         allowed = {key: item for key, item in self._grounded_catalog().items.items()
                    if item['available_from'] <= cutoff and item['lane'].startswith('replay:') == replay}
-        if identifier in self.catalog.items:
+        if identifier in self._publication_catalog().items:
             if identifier not in allowed:
                 raise ValueError(f'Derived version unavailable at reference_time: {identifier}')
             key = identifier
@@ -280,7 +358,7 @@ class GraphContextService:
             if not candidates:
                 raise ValueError(f'Derived object unavailable at reference_time: {identifier}')
             key = max(candidates)[2]
-        item = dict(allowed[key])
+        item = deepcopy(allowed[key])
         item.setdefault('source_window_ids', item.get('window_ids', [item['window_id']] if item.get('window_id') else []))
         item.setdefault('evidence_node_ids', [])
         serialized = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
@@ -293,7 +371,7 @@ class GraphContextService:
         metadata.update(_memory_card_metadata(item))
         candidate_metadata={}
         if item['lane'].startswith('candidate:'):
-            current=item['object_id'] in self.catalog.active_candidate_ids
+            current=item['object_id'] in self._publication_catalog().active_candidate_ids
             candidate_metadata=dict(promotion_state=item.get('promotion_state','task_local'),
                 globally_promoted=False,candidate_current=current,
                 use_scope='scope_check_required' if current else 'audit_only')
@@ -479,6 +557,27 @@ def create_server(
         title="GraphContextMem",
         description="Hybrid retrieval and evidence expansion over Graph2.0 artifacts.",
     )
+
+    @server.tool(description='Browse projects, windows, typed memory or raw Channels without embedding. Supply only actual task_context; scope is never inferred from a selected directory item. Continue with next_cursor using unchanged filters.', structured_output=True)
+    def browse_index(kind: str, reference_time: str | None = None,
+                     start_date: str | None = None, end_date: str | None = None,
+                     granularity: str | None = None, memory_kinds: list[str] | None = None,
+                     task_context: TaskContext | None = None, limit: StrictInt = 20,
+                     max_chars: StrictInt = 8000, cursor: str | None = None) -> dict[str, Any]:
+        arguments = dict(kind=kind, reference_time=reference_time, start_date=start_date, end_date=end_date,
+            granularity=granularity, memory_kinds=memory_kinds,
+            task_context=task_context.model_dump(exclude_unset=True) if task_context is not None else None,
+            limit=limit, max_chars=max_chars, cursor=cursor)
+        return trace_writer.call('browse_index', arguments, lambda: service.browse_index(**arguments))
+
+    @server.tool(description='Expand an immutable directory handle along an explicit relation without embedding. Relations and evidence are cutoff and scope checked; supply only actual task_context.', structured_output=True)
+    def expand_index(handle: str, relation: str, reference_time: str | None = None,
+                     task_context: TaskContext | None = None, limit: StrictInt = 20,
+                     max_chars: StrictInt = 8000, cursor: str | None = None) -> dict[str, Any]:
+        arguments = dict(handle=handle, relation=relation, reference_time=reference_time,
+            task_context=task_context.model_dump(exclude_unset=True) if task_context is not None else None,
+            limit=limit, max_chars=max_chars, cursor=cursor)
+        return trace_writer.call('expand_index', arguments, lambda: service.expand_index(**arguments))
 
     @server.tool(description='Query layered workspace memory; inspect coverage before drilling down. Optional task_context supplies entities, project_ids, task_types, stage, deliverable_type and audience from actual task requirements. Unknown dimensions stay absent or null; never manufacture scope solely to recall a candidate.', structured_output=True)
     def query_workspace(query: str, reference_time: str | None = None,

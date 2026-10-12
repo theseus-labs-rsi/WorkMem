@@ -63,3 +63,15 @@ node /example/baseline/ClaudeCode.js \
 
 example 基准测试中的同名工具会额外强制执行任务截止时间过滤，并移除
 可能汇总截止时间之后信息的 Channel summary。
+
+目录入口需要已注册全部 11 个工具的 core；example adapter 的 `PYTHONPATH`
+应指向该 core 的 `src`，沿用既有配置，不会自动切换运行中的服务。通常调用
+`browse_index(kind="projects", reference_time="2026-03-10")`，再把响应的 `handle`
+传给 `expand_index(handle=..., relation="windows", reference_time="2026-03-10")`；
+后续使用返回的版本详情参数读取完整对象和原始证据。`task_context` 只传实际任务
+提供的范围；候选仍是未晋升的任务局部建议。已知证据或版本详情可直接读取，
+`query_workspace`／`search_memory` 用于定位及补漏。目录不可用时按返回的可用性
+说明使用 Channel／检索。这里是调用示意，不代表真实 SECONDARY 发布或导航已通过。
+
+跨轮或明确 stale 错误后须重新 browse 获取新 handle；稳定版本详情 ID 可复用，
+仍受当前时间与 scope 校验。
