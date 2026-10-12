@@ -71,6 +71,22 @@ this field when no such supporting Decision Thread is supplied. Decision IDs
 are not G1 evidence IDs or Replay window IDs.
 Scope dimensions: task_types, project_ids, stages, deliverable_types,
 audiences, entity_ids (string arrays). Use only supplied projects/entities.
+Identifier roles: scope.project_ids may contain only the exact current
+project.project_id, or the top-level project_id in an attributed source envelope.
+Empty project scope remains legal; do not force global preferences into a project.
+Replay project_ids and Replay decision_thread_ids are contextual associations,
+not canonical ProjectEvolution/DecisionThread catalogs. Likewise,
+project.decision_thread_ids does not itself supply a DecisionThread object.
+IDs in narrative, historical context, failed output or references add no output
+authority. Candidate decision_thread_ids may use only exact supplied
+DecisionThread.decision_id with evidence/window support for the same candidate.
+In an attributed decision-source fragment, source_id identifies that supplied
+DecisionThread; project/replay source IDs are not DecisionThread IDs.
+If no supporting DecisionThread is supplied, omit this field or return an empty
+array even when Replay mentions decision references. Never invent fact authority
+or effective state; existing fact requirements still apply.
+Apply the whole output contract on corrective responses, not only the first
+reported field; retain all raw candidate rows within the existing sole correction.
 Do not assign availability; it is computed from evidence. Explicit preferences
 require trusted explicit_preference metadata or a literal explicit_statement
 equal to statement in authenticated original-source verified_user_quotes with
