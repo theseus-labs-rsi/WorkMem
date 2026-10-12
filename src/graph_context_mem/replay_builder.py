@@ -296,6 +296,22 @@ class ReplayBuilder:
                 limit//=2
                 if not limit: raise ValueError('Topology endpoint context exceeds prompt budget')
 
+    def _cached_synthesis_request(self, graph_slice, checkpoint_dir, *, prompt, allowed, key, phase, provenance=None):
+        """Validate the actual request's support before reuse and atomic save."""
+        path=checkpoint_dir/'synthesis'/(key+'.json')
+        payload=None
+        try:
+            stored=json.loads(path.read_text())
+            if stored['fingerprint']==key:
+                validate_replay_payload(stored['payload'],graph_slice,allowed_ids=allowed)
+                payload=stored['payload']
+        except (OSError,ValueError,KeyError,TypeError): pass
+        if payload is None:
+            payload=self._generate(prompt,graph_slice,allowed_ids=allowed,phase=phase,page_id=key)
+            validate_replay_payload(payload,graph_slice,allowed_ids=allowed)
+            _atomic(path,{'fingerprint':key,'payload':payload,**(provenance or {})})
+        return validate_replay_payload(payload,graph_slice,allowed_ids=allowed)
+
     def _synthesize(self, graph_slice, checkpoint_dir, records, fingerprint, *, phase='window', context=None):
         results=[]
         # A bounded synthesis combines observations across nodes in each batch;
@@ -306,19 +322,8 @@ class ReplayBuilder:
             allowed = {n for record in batch for n in record.get('evidence_node_ids', record.get('record_node_ids', ()))}
             prompt=self._synthesis_prompt(graph_slice,batch,phase)
             key=_digest({'window_fingerprint':fingerprint,'phase':phase,'batch':batch})
-            path=checkpoint_dir/'synthesis'/(key+'.json')
-            payload=None
-            try:
-                stored=json.loads(path.read_text())
-                if stored['fingerprint']==key:
-                    validate_replay_payload(stored['payload'],graph_slice,allowed_ids=allowed)
-                    payload=stored['payload']
-            except (OSError,ValueError,KeyError,TypeError): pass
-            if payload is None:
-                payload=self._generate(prompt,graph_slice,allowed_ids=allowed,phase=phase,page_id=key)
-                validate_replay_payload(payload,graph_slice,allowed_ids=allowed)
-                _atomic(path,{'fingerprint':key,'payload':payload})
-            results.extend(validate_replay_payload(payload,graph_slice,allowed_ids=allowed))
+            results.extend(self._cached_synthesis_request(graph_slice,checkpoint_dir,
+                prompt=prompt,allowed=allowed,key=key,phase=phase))
         return results
 
     def _reduce(self, graph_slice, checkpoint_dir, entries, fingerprint, representatives, context):
@@ -391,18 +396,9 @@ class ReplayBuilder:
             allowed={n for record in records for n in record['evidence_node_ids']}
             prompt=self._synthesis_prompt(graph_slice,records,'lower-reference',context)
             key=_digest({'window_fingerprint':fingerprint,'phase':'lower-reference','batch':records,'context':context})
-            path=checkpoint_dir/'synthesis'/(key+'.json')
-            payload=None
-            try:
-                stored=json.loads(path.read_text())
-                if stored['fingerprint']==key:
-                    validate_replay_payload(stored['payload'],graph_slice,allowed_ids=allowed)
-                    payload=stored['payload']
-            except (OSError,ValueError,KeyError,TypeError): pass
-            if payload is None:
-                payload=self._generate(prompt,graph_slice,allowed_ids=allowed,phase='lower-reference',page_id=key)
-                _atomic(path,{'fingerprint':key,'payload':payload,'lower_level_replay':context})
-            results.extend(validate_replay_payload(payload,graph_slice,allowed_ids=allowed))
+            results.extend(self._cached_synthesis_request(graph_slice,checkpoint_dir,
+                prompt=prompt,allowed=allowed,key=key,phase='lower-reference',
+                provenance={'lower_level_replay':context}))
         return results
 
     def build_window(self, graph_slice, checkpoint_dir, *, lower_level_replay=()):

@@ -15,7 +15,7 @@ from .derived_index import DerivedCatalog, build_derived_index
 from .evolution_builder import EvolutionState
 from .index import GraphIndex
 from .memory.base import MemoryBuilderInput, CANDIDATE_CONTRACT_VERSION
-from .memory.models import MemoryCandidate
+from .memory.models import MemoryCandidate, ReconcileState
 from .memory.reconciler import current_view
 from .memory.store import MemoryStore
 from .prompts import PROMPT_VERSION, MEMORY_SYSTEMS, EVOLUTION_SYSTEM
@@ -24,6 +24,12 @@ from .replay_references import LOWER_REPLAY_POLICY, select_lower_replay, referen
 from .windowing import slice_graph, build_window_relations
 
 STAGES=('plan_windows','build_replay','build_evolution','build_memory_candidates','reconcile_memory','build_indexes','validate_build','publish')
+DOWNSTREAM_CHECKPOINT_POLICY='effective-input-checkpoints-and-results-v1'
+
+def _result_fingerprint(replay, projects, decisions, relations, candidates, memory):
+    """Bind index/publication reuse to actual effective objects, including quarter."""
+    return _digest([[asdict(row) for row in rows] for rows in
+        (replay,projects,decisions,relations,sorted(candidates,key=lambda c:c.candidate_id),memory.versions,memory.current)])
 
 def _signature(component):
     signature=getattr(component,'cache_signature',None)
@@ -111,6 +117,12 @@ class ConstructionPipeline:
         self.memory_builders=tuple(memory_builders); self.reconciler=reconciler
         self.embedding_provider=embedding_provider; self.workers=workers
         self.feedback_root=feedback_root; self.data_source_id=data_source_id
+        self._candidate_checkpoint_contract=None
+
+    def candidate_checkpoint_key(self, source):
+        """Expose this run's exact candidate path key to offline coverage proofs."""
+        if self._candidate_checkpoint_contract is None: raise ValueError('Candidate checkpoint contract is not bound to a run')
+        return _digest([asdict(source),*self._candidate_checkpoint_contract])
 
     def status(self):
         current=self.store.load_current_manifest()
@@ -168,12 +180,17 @@ class ConstructionPipeline:
             'candidate_contract':CANDIDATE_CONTRACT_VERSION,
             'memory':[_signature(b) for b in self.memory_builders],'reconciler':_signature(self.reconciler),
             'embedding':_signature(self.embedding_provider),'prompts':[PROMPT_VERSION,EVOLUTION_SYSTEM,MEMORY_SYSTEMS]}
+        # Freeze once before any tracked builder callback. Construction and its
+        # coverage observer must use the same contract even if a live component
+        # later mutates its signature or a global prompt mapping changes.
+        self._candidate_checkpoint_contract=json.loads(json.dumps([
+            signatures['candidate_contract'],signatures['memory'],signatures['prompts'][2]]))
         fingerprints={w.window_id:_digest([asdict(slices[w.window_id]),signatures['replay'],asdict(self.planner.config)]) for w in windows}
         node_fingerprints={n:_digest(asdict(node)) for n,node in self.graph.nodes.items()}
         topology_fingerprints={w.window_id:_digest([asdict(e) for e in slices[w.window_id].edges]+[asdict(c) for c in slices[w.window_id].channels]) for w in windows}
         overlay_fingerprint=_digest([self.data_source_id, {n:value for n,value in node_fingerprints.items() if self.graph.nodes[n].node_type=='agent_evidence'}])
         source_fingerprints=dict(fingerprints)
-        input_identity=_digest([start_date,end_date,self.graph_fingerprint,source_fingerprints,signatures,overlay_fingerprint,LOWER_REPLAY_POLICY])
+        input_identity=_digest([start_date,end_date,self.graph_fingerprint,source_fingerprints,signatures,overlay_fingerprint,LOWER_REPLAY_POLICY,DOWNSTREAM_CHECKPOINT_POLICY])
         identity=input_identity
         parent=self.store.load_current_manifest()
         old_signatures=parent.provenance.get('signatures',{}) if parent else {}
@@ -184,8 +201,13 @@ class ConstructionPipeline:
         old_replay,old_active=self._replay_state(previous,parent)
         if parent and parent.provenance.get('construction_input_fingerprint')==input_identity and not force:
             expected={w.window_id:reference_provenance(slices[w.window_id],select_lower_replay(w,old_active)) for w in windows}
+            stored_memory=MemoryStore(self.store).load_build(previous)
+            results=_result_fingerprint(old_active,self._rows(previous,'projects.jsonl',ProjectEvolution),
+                self._rows(previous,'decisions.jsonl',DecisionThread),self._rows(previous,'semantic_relations.jsonl',WindowRelation),
+                MemoryStore(self.store).load_candidates(previous),stored_memory)
             if (parent.provenance.get('replay_reference_dependencies')==expected
-                    and parent.provenance.get('construction_fingerprint')==_digest([input_identity,expected])):
+                    and parent.provenance.get('construction_result_fingerprint')==results
+                    and parent.provenance.get('construction_fingerprint')==_digest([input_identity,expected,results])):
                 return parent
         build_id,build=self._construction_build(input_identity,parent,force)
         old_fingerprints=parent.provenance.get('window_fingerprints',{}) if parent else {}
@@ -297,7 +319,9 @@ class ConstructionPipeline:
             for e in suffix: evolution_groups.setdefault((e.end_date,e.granularity,e.window_id),[]).append(e)
             self._progress(build_id,STAGES[2],0,len(evolution_groups))
             for i,entries in enumerate(evolution_groups.values()):
-                path='checkpoints/evolution/'+str(i)+'.jsonl'
+                dependency=_digest([[asdict(e) for e in entries],asdict(state),
+                    [asdict(r) for r in relations],signatures['evolution'],EVOLUTION_SYSTEM])
+                path='checkpoints/evolution/'+str(i)+'-'+dependency+'.jsonl'
                 if (build/path).exists(): state=self._rows(build,path,EvolutionState)[0]
                 else:
                     diagnostics=getattr(self.evolution_builder,'validation_diagnostics',None)
@@ -333,8 +357,6 @@ class ConstructionPipeline:
             for i,((project_id,kind,day),entries) in enumerate(sorted(groups.items(),key=lambda x:(x[0][2],str(x[0][1]),x[0][0]))):
                 if previous and project_id not in affected_projects: continue
                 if previous and day<cutoff and all(e.window_id not in changed for e in entries): continue
-                path='checkpoints/memory/'+_digest([project_id,str(kind),day])+'.jsonl'
-                if (build/path).exists(): candidates.extend(self._rows(build,path,MemoryCandidate)); continue
                 project=_latest(state.project_versions,'project_id',day)[project_id]
                 decisions=tuple(d for d in _latest(state.decision_versions,'decision_id',day).values() if d.project_id==project_id)
                 eligible=_project_replay_history(chronological,project,decisions,day)
@@ -343,6 +365,9 @@ class ConstructionPipeline:
                 metadata={n:self.graph.nodes[n].raw['evidence_metadata'] for n in evidence if n in self.graph.nodes and isinstance(self.graph.nodes[n].raw.get('evidence_metadata'),dict)}
                 targets=tuple(dict.fromkeys(e.window_id for e in entries))
                 source=MemoryBuilderInput(project,decisions,eligible,tuple(sorted(evidence)),metadata,(),day,kind,targets)
+                dependency=self.candidate_checkpoint_key(source)
+                path='checkpoints/memory/'+dependency+'.jsonl'
+                if (build/path).exists(): candidates.extend(self._rows(build,path,MemoryCandidate)); continue
                 memory_rows=[]
                 for builder in self.memory_builders:
                     diagnostics=getattr(builder,'validation_diagnostics',None)
@@ -372,13 +397,18 @@ class ConstructionPipeline:
             if hasattr(self.reconciler,'reset_ledger'): self.reconciler.reset_ledger()
             new_candidates=tuple(c for c in candidates if c.candidate_id not in retained or c.candidate_id in reprocess)
             prior_candidates=tuple(c for c in candidates if c.candidate_id in retained)
-            memory_checkpoint=build/'memory/current.jsonl'
-            if memory_checkpoint.exists(): memory=MemoryStore(self.store).load_build(build)
+            safe_versions=tuple(v for v in (prior_memory.versions if prior_memory else ()) if set((*v.support_candidate_ids,*v.contradiction_candidate_ids))<=retained)
+            ordered_candidates=sorted(new_candidates,key=lambda c:(c.available_from,c.candidate_id))
+            dependency=_digest([[asdict(v) for v in versions],[asdict(v) for v in safe_versions],
+                [asdict(c) for c in ordered_candidates],[asdict(c) for c in prior_candidates],
+                signatures['reconciler'],signatures['embedding'],cutoff])
+            path='checkpoints/reconciliation/'+dependency+'.jsonl'
+            if (build/path).exists(): memory=self._rows(build,path,ReconcileState)[0]
             else:
-                safe_versions=tuple(v for v in (prior_memory.versions if prior_memory else ()) if set((*v.support_candidate_ids,*v.contradiction_candidate_ids))<=retained)
-                rebuilt=self.reconciler.reconcile(safe_versions,sorted(new_candidates,key=lambda c:(c.available_from,c.candidate_id)),prior_candidates=prior_candidates)
+                rebuilt=self.reconciler.reconcile(safe_versions,ordered_candidates,prior_candidates=prior_candidates)
                 complete_versions,_=_merge_versions(tuple(versions),rebuilt.versions,'memory_id',authoritative=True)
                 memory=replace(rebuilt,versions=complete_versions,current=current_view(complete_versions))
+                self.store.write_jsonl(build,path,(memory,))
             old_audit=self._rows(previous,'memory/candidate_history.jsonl',MemoryCandidate)
             audit={}
             for c in (*old_audit,*old_candidates,*candidates):
@@ -391,9 +421,10 @@ class ConstructionPipeline:
             files['replay_active']='replay_active.jsonl'
             files['memory_candidate_history']='memory/candidate_history.jsonl'
             files.update(project_history='project_history.jsonl',decision_history='decision_history.jsonl')
-            identity=_digest([input_identity,reference_dependencies])
+            result_fingerprint=_result_fingerprint(active,rebuilt_projects,rebuilt_decisions,state.semantic_relations,candidates,memory)
+            identity=_digest([input_identity,reference_dependencies,result_fingerprint])
             manifest=BuildManifest.complete(build_id=build_id,run_id=self.store.run_id,graph_fingerprint=self.graph_fingerprint,start_date=start_date,end_date=end_date,parent_build_id=parent.build_id if parent else None,files=files,counts={'windows':len(windows),'changed_windows':len(changed),'replay_entries':len(history),'projects':len(state.projects),'memory_candidates':len(candidates),'memory_versions':len(memory.versions)},provenance={'construction_fingerprint':identity,'construction_input_fingerprint':input_identity,'window_fingerprints':fingerprints,'replay_source_fingerprints':source_fingerprints,'replay_reference_dependencies':reference_dependencies,'node_fingerprints':node_fingerprints,'topology_fingerprints':topology_fingerprints,'windowing_config':asdict(self.planner.config),'signatures':signatures})
-            manifest=replace(manifest,provenance={**manifest.provenance,'selected_graph_fingerprint':self.graph_fingerprint,'overlay_fingerprint':overlay_fingerprint,'merged_graph_fingerprint':_digest([self.graph_fingerprint,overlay_fingerprint]),'data_source_id':self.data_source_id})
+            manifest=replace(manifest,provenance={**manifest.provenance,'construction_result_fingerprint':result_fingerprint,'downstream_checkpoint_policy':DOWNSTREAM_CHECKPOINT_POLICY,'selected_graph_fingerprint':self.graph_fingerprint,'overlay_fingerprint':overlay_fingerprint,'merged_graph_fingerprint':_digest([self.graph_fingerprint,overlay_fingerprint]),'data_source_id':self.data_source_id})
             self._progress(build_id,STAGES[5])
             reused=None
             if parent and not force and parent.provenance.get('signatures',{}).get('embedding')==signatures['embedding']:
