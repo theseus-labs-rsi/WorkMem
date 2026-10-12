@@ -20,6 +20,7 @@ from .memory.reconciler import current_view
 from .memory.store import MemoryStore
 from .prompts import PROMPT_VERSION, MEMORY_SYSTEMS, EVOLUTION_SYSTEM
 from .replay_builder import _digest, _atomic, ReplayStageCancellation
+from .replay_references import LOWER_REPLAY_POLICY, select_lower_replay, reference_provenance
 from .windowing import slice_graph, build_window_relations
 
 STAGES=('plan_windows','build_replay','build_evolution','build_memory_candidates','reconcile_memory','build_indexes','validate_build','publish')
@@ -171,19 +172,27 @@ class ConstructionPipeline:
         node_fingerprints={n:_digest(asdict(node)) for n,node in self.graph.nodes.items()}
         topology_fingerprints={w.window_id:_digest([asdict(e) for e in slices[w.window_id].edges]+[asdict(c) for c in slices[w.window_id].channels]) for w in windows}
         overlay_fingerprint=_digest([self.data_source_id, {n:value for n,value in node_fingerprints.items() if self.graph.nodes[n].node_type=='agent_evidence'}])
-        identity=_digest([start_date,end_date,self.graph_fingerprint,fingerprints,signatures,overlay_fingerprint])
+        source_fingerprints=dict(fingerprints)
+        input_identity=_digest([start_date,end_date,self.graph_fingerprint,source_fingerprints,signatures,overlay_fingerprint,LOWER_REPLAY_POLICY])
+        identity=input_identity
         parent=self.store.load_current_manifest()
         old_signatures=parent.provenance.get('signatures',{}) if parent else {}
         evolution_changed=bool(parent and (old_signatures.get('evolution')!=signatures['evolution'] or old_signatures.get('prompts',[None,None])[1]!=EVOLUTION_SYSTEM))
         memory_changed=bool(parent and (old_signatures.get('candidate_contract')!=CANDIDATE_CONTRACT_VERSION or old_signatures.get('memory')!=signatures['memory'] or old_signatures.get('prompts',[None,None,None])[2]!=MEMORY_SYSTEMS))
         reconcile_changed=bool(parent and (old_signatures.get('reconciler')!=signatures['reconciler'] or old_signatures.get('embedding')!=signatures['embedding']))
-        if parent and parent.provenance.get('construction_fingerprint')==identity and not force: return parent
-        build_id,build=self._construction_build(identity,parent,force)
         previous=self.store.builds/parent.build_id if parent else None
-        old_fingerprints=parent.provenance.get('window_fingerprints',{}) if parent else {}
-        changed={w.window_id for w in windows if force or old_fingerprints.get(w.window_id)!=fingerprints[w.window_id]}
-        removed=set(old_fingerprints)-set(fingerprints)
         old_replay,old_active=self._replay_state(previous,parent)
+        if parent and parent.provenance.get('construction_input_fingerprint')==input_identity and not force:
+            expected={w.window_id:reference_provenance(slices[w.window_id],select_lower_replay(w,old_active)) for w in windows}
+            if (parent.provenance.get('replay_reference_dependencies')==expected
+                    and parent.provenance.get('construction_fingerprint')==_digest([input_identity,expected])):
+                return parent
+        build_id,build=self._construction_build(input_identity,parent,force)
+        old_fingerprints=parent.provenance.get('window_fingerprints',{}) if parent else {}
+        old_source_fingerprints=parent.provenance.get('replay_source_fingerprints',{}) if parent else {}
+        old_reference_dependencies=parent.provenance.get('replay_reference_dependencies',{}) if parent else {}
+        changed={w.window_id for w in windows if force or old_source_fingerprints.get(w.window_id)!=source_fingerprints[w.window_id]}
+        removed=set(old_fingerprints)-set(fingerprints)
         old_active_by_window={}
         for row in old_active: old_active_by_window.setdefault(row.window_id,[]).append(row)
         old_latest={}
@@ -198,25 +207,32 @@ class ConstructionPipeline:
             self.store.write_jsonl(build,'window_relations.jsonl',relations)
             self._progress(build_id,STAGES[1],0,len(windows))
             active=[]; done=0
+            reference_dependencies={}
             cancellation=ReplayStageCancellation()
-            def replay_rows(window):
+            def replay_rows(window, references):
                 path='checkpoints/replay/'+window.window_id+'.jsonl'
-                if (build/path).exists(): return self._rows(build,path,ReplayEntry)
+                dependency_path=build/('checkpoints/replay/'+window.window_id+'.dependencies.json')
+                dependency={'fingerprint':fingerprints[window.window_id],'lower_level_replay':reference_dependencies[window.window_id]}
+                try:
+                    if (build/path).exists() and json.loads(dependency_path.read_text())==json.loads(json.dumps(dependency)):
+                        return self._rows(build,path,ReplayEntry)
+                except (OSError,ValueError,TypeError): pass
                 if window.window_id not in changed:
                     rows=tuple(old_active_by_window.get(window.window_id,()))
                 else:
-                    rows=self.replay_builder.build_window(slices[window.window_id],build/'replay-cache')
+                    rows=self.replay_builder.build_window(slices[window.window_id],build/'replay-cache',lower_level_replay=references)
                     adjusted=[]
                     for e in rows:
                         old=old_latest.get(e.entry_id)
                         adjusted.append(replace(e,version=old.version if old and replace(old,version=1)==replace(e,version=1) else old.version+1 if old else 1))
                     rows=tuple(adjusted)
                 self.store.write_jsonl(build,path,rows)
+                _atomic(dependency_path,dependency)
                 return rows
-            def replay(window):
+            def replay(window, references):
                 try:
                     cancellation.admit()
-                    return replay_rows(window)
+                    return replay_rows(window,references)
                 except Exception as error:
                     # Set cancellation in the worker before it can take queued work.
                     cancellation.cancel(error)
@@ -230,8 +246,15 @@ class ConstructionPipeline:
                  (binding(cancellation) if binding else nullcontext()):
                 for kind in Granularity:
                     group=[w for w in windows if w.granularity==kind]
+                    snapshot=tuple(active)
+                    lower={w.window_id:select_lower_replay(w,snapshot) for w in group}
+                    for window in group:
+                        dependency=reference_provenance(slices[window.window_id],lower[window.window_id])
+                        reference_dependencies[window.window_id]=dependency
+                        fingerprints[window.window_id]=_digest([source_fingerprints[window.window_id],dependency])
+                        if old_reference_dependencies.get(window.window_id)!=dependency: changed.add(window.window_id)
                     with ThreadPoolExecutor(max_workers=self.workers) as pool:
-                        futures=[pool.submit(replay,window) for window in group]
+                        futures=[pool.submit(replay,window,lower[window.window_id]) for window in group]
                         results={}
                         try:
                             for future in as_completed(futures): results[future]=future.result()
@@ -368,7 +391,8 @@ class ConstructionPipeline:
             files['replay_active']='replay_active.jsonl'
             files['memory_candidate_history']='memory/candidate_history.jsonl'
             files.update(project_history='project_history.jsonl',decision_history='decision_history.jsonl')
-            manifest=BuildManifest.complete(build_id=build_id,run_id=self.store.run_id,graph_fingerprint=self.graph_fingerprint,start_date=start_date,end_date=end_date,parent_build_id=parent.build_id if parent else None,files=files,counts={'windows':len(windows),'changed_windows':len(changed),'replay_entries':len(history),'projects':len(state.projects),'memory_candidates':len(candidates),'memory_versions':len(memory.versions)},provenance={'construction_fingerprint':identity,'window_fingerprints':fingerprints,'node_fingerprints':node_fingerprints,'topology_fingerprints':topology_fingerprints,'windowing_config':asdict(self.planner.config),'signatures':signatures})
+            identity=_digest([input_identity,reference_dependencies])
+            manifest=BuildManifest.complete(build_id=build_id,run_id=self.store.run_id,graph_fingerprint=self.graph_fingerprint,start_date=start_date,end_date=end_date,parent_build_id=parent.build_id if parent else None,files=files,counts={'windows':len(windows),'changed_windows':len(changed),'replay_entries':len(history),'projects':len(state.projects),'memory_candidates':len(candidates),'memory_versions':len(memory.versions)},provenance={'construction_fingerprint':identity,'construction_input_fingerprint':input_identity,'window_fingerprints':fingerprints,'replay_source_fingerprints':source_fingerprints,'replay_reference_dependencies':reference_dependencies,'node_fingerprints':node_fingerprints,'topology_fingerprints':topology_fingerprints,'windowing_config':asdict(self.planner.config),'signatures':signatures})
             manifest=replace(manifest,provenance={**manifest.provenance,'selected_graph_fingerprint':self.graph_fingerprint,'overlay_fingerprint':overlay_fingerprint,'merged_graph_fingerprint':_digest([self.graph_fingerprint,overlay_fingerprint]),'data_source_id':self.data_source_id})
             self._progress(build_id,STAGES[5])
             reused=None
