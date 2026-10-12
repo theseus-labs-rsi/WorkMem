@@ -18,6 +18,7 @@ DEFAULT_EMBEDDING_BASE_URL = "https://provider.invalid/api/v3"
 DEFAULT_EMBEDDING_MODEL = "example-model"
 DEFAULT_EMBEDDING_RPM = 15_000
 DEFAULT_EMBEDDING_TPM = 800_000
+DEFAULT_EMBEDDING_MAX_INPUT_CHARS = 256 * 1024
 
 
 class EmbeddingProvider(Protocol):
@@ -34,6 +35,11 @@ class EmbeddingConfig:
     max_workers: int = 8
     requests_per_minute: int = DEFAULT_EMBEDDING_RPM
     tokens_per_minute: int = DEFAULT_EMBEDDING_TPM
+    max_input_chars: int = DEFAULT_EMBEDDING_MAX_INPUT_CHARS
+
+    def __post_init__(self) -> None:
+        if type(self.max_input_chars) is not int or self.max_input_chars < 1:
+            raise ValueError("Embedding max_input_chars must be a positive integer")
 
     @classmethod
     def from_env(cls) -> "EmbeddingConfig":
@@ -50,6 +56,9 @@ class EmbeddingConfig:
             ),
             tokens_per_minute=int(
                 os.environ.get("ARK_EMBEDDING_TPM", str(DEFAULT_EMBEDDING_TPM))
+            ),
+            max_input_chars=int(
+                os.environ.get("ARK_EMBEDDING_MAX_INPUT_CHARS", str(DEFAULT_EMBEDDING_MAX_INPUT_CHARS))
             ),
         )
 
@@ -140,7 +149,12 @@ class OpenAICompatibleEmbeddingProvider:
     def close(self) -> None:
         self._client.close()
 
+    def _check_input_chars(self, text: str) -> None:
+        if len(text) > self.config.max_input_chars:
+            raise ValueError("Embedding input exceeds configured character limit")
+
     def _post_text(self, text: str) -> list[float]:
+        self._check_input_chars(text)
         estimated_tokens = _estimate_tokens([text])
         payload = {
             "model": self.config.model,
@@ -179,6 +193,8 @@ class OpenAICompatibleEmbeddingProvider:
         if not texts:
             return []
         clean = [str(text) for text in texts]
+        for text in clean:
+            self._check_input_chars(text)
         if self.config.max_workers <= 1 or len(clean) == 1:
             result = [self._post_text(text) for text in clean]
         else:
