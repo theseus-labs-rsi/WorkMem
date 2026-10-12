@@ -9,7 +9,7 @@ from copy import deepcopy
 import traceback
 import uuid
 import re
-from .generation import GenerationParseError
+from .generation import GenerationParseError, input_char_limit, check_input_chars
 
 INPUT_RESERVE=1100
 RECOVERY_POLICY='evolution-validation-retry-v3-complete-untrusted-response'
@@ -104,6 +104,8 @@ def _preserve_raw_collections(failed,corrected,stage):
 
 def validated_response(generator,system,prompt,validate,record_failure,build_feedback,max_chars,
                        *,stage='evolution',kind=None,request_context=None,admit_generation=None):
+    max_chars=input_char_limit(generator,max_chars)
+    check_input_chars(system,prompt,max_chars)
     original=json.loads(prompt)
     request=prompt
     correlation=uuid.uuid4().hex
@@ -139,13 +141,8 @@ def validated_response(generator,system,prompt,validate,record_failure,build_fee
                 ensure_ascii=False,separators=(',',':'))
             recovery_context={**context,'request':{'system':system,'envelope':json.loads(request)},
                 'phase':'recovery_budget','event':'recovery_unavailable'}
-            feedback_chars=len(json.dumps(feedback,ensure_ascii=False))
-            if feedback_chars>1024:
-                failure=RecoveryInputBudgetError(feedback_chars,1024)
-                _record(record_failure,original,response,failure,attempt,recovery_context)
-                raise failure from error
-            if len(request)>max_chars:
-                failure=RecoveryInputBudgetError(len(request),max_chars)
+            if len(system)+len(request)>max_chars:
+                failure=RecoveryInputBudgetError(len(system)+len(request),max_chars)
                 _record(record_failure,original,response,failure,attempt,recovery_context)
                 raise failure from error
         except Exception as error:

@@ -9,6 +9,20 @@ from typing import Any, Protocol
 import httpx
 from .embeddings import SlidingWindowRateLimiter, _estimate_tokens
 
+DEFAULT_MAX_INPUT_CHARS = 256 * 1024
+
+def input_char_limit(generator, requested=None):
+    """Resolve a local budget without ever exceeding the model's input cap."""
+    cap=getattr(getattr(generator,'config',None),'max_input_chars',DEFAULT_MAX_INPUT_CHARS)
+    for value in (cap, requested):
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError('Invalid model input character limit')
+    return cap if requested is None else min(cap,requested)
+
+def check_input_chars(system, prompt, limit):
+    if len(system)+len(prompt)>limit:
+        raise ValueError('Model input exceeds configured character limit')
+
 class TextGenerator(Protocol):
     def generate_json(self, *, system: str, prompt: str) -> dict[str, Any]: ...
 
@@ -71,12 +85,13 @@ class GenerationConfig:
     tokens_per_minute: int = 10000000
     max_concurrency: int = 32
     max_output_tokens: int = 16384
+    max_input_chars: int = DEFAULT_MAX_INPUT_CHARS
 
     def __post_init__(self):
         if self.max_attempts < 1 or self.timeout_seconds <= 0:
             raise ValueError('Invalid generation retry/timeout configuration')
         if any(type(value) is not int or value<1 for value in (self.requests_per_minute,
-                self.tokens_per_minute,self.max_concurrency,self.max_output_tokens)):
+                self.tokens_per_minute,self.max_concurrency,self.max_output_tokens,self.max_input_chars)):
             raise ValueError('Invalid generation resource configuration')
 
     @classmethod
@@ -88,7 +103,8 @@ class GenerationConfig:
             requests_per_minute=int(os.environ.get('ARK_GENERATION_RPM','50000')),
             tokens_per_minute=int(os.environ.get('ARK_GENERATION_TPM','10000000')),
             max_concurrency=int(os.environ.get('ARK_GENERATION_CONCURRENCY','32')),
-            max_output_tokens=int(os.environ.get('ARK_GENERATION_MAX_OUTPUT_TOKENS','16384')))
+            max_output_tokens=int(os.environ.get('ARK_GENERATION_MAX_OUTPUT_TOKENS','16384')),
+            max_input_chars=int(os.environ.get('ARK_GENERATION_MAX_INPUT_CHARS',str(DEFAULT_MAX_INPUT_CHARS))))
 
 class OpenAICompatibleTextGenerator:
     def __init__(self, config: GenerationConfig, *, client=None, sleep=time.sleep, limiter=None):
@@ -106,6 +122,7 @@ class OpenAICompatibleTextGenerator:
     def cache_signature(self):
         return {'provider': 'openai-compatible-v1', 'base_url': self.config.base_url,
             'model': self.config.model,'max_output_tokens':self.config.max_output_tokens,
+            'max_input_chars':self.config.max_input_chars,
             'generation_diagnostics':'parse-response-v1'}
 
     def request_stats(self):
@@ -145,6 +162,7 @@ class OpenAICompatibleTextGenerator:
                     self._stats['request_seconds']+=time.monotonic()-start
 
     def generate_json(self, *, system, prompt):
+        check_input_chars(system,prompt,self.config.max_input_chars)
         for attempt in range(self.config.max_attempts):
             try:
                 response = self._post(system,prompt)

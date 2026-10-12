@@ -4,7 +4,7 @@ Every layer consumes its own raw slice. Page entries are retained rather than
 lossily reducing an arbitrarily large window into a single model context.
 """
 from __future__ import annotations
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass, replace
 from contextlib import contextmanager
 import hashlib
 import json
@@ -13,6 +13,7 @@ import os
 import tempfile
 import threading
 from .derived_models import ReplayEntry
+from .generation import input_char_limit
 from .replay_references import LOWER_REPLAY_POLICY, normalize_lower_replay, reference_provenance
 from .prompts import REPLAY_SYSTEM, PROMPT_VERSION, render_replay_prompt, replay_output_budget
 from .evolution_recovery import (GeneratedOutputValidationError, validated_response,
@@ -43,13 +44,13 @@ class ReplayStageCancellation:
 
 @dataclass(frozen=True, slots=True)
 class ReplayBuildConfig:
-    max_input_chars: int = 32000
+    max_input_chars: int | None = None
     page_chars: int = 8000
     max_output_chars: int = 16000
     max_merge_rounds: int = 8
     synthesis_evidence_chars: int | None = None
     def __post_init__(self):
-        if self.page_chars < 1 or self.max_input_chars < MIN_REPLAY_INPUT_CHARS or self.max_output_chars < 1 or self.max_merge_rounds < 1 or (self.synthesis_evidence_chars is not None and self.synthesis_evidence_chars < 1):
+        if self.page_chars < 1 or (self.max_input_chars is not None and (type(self.max_input_chars) is not int or self.max_input_chars < MIN_REPLAY_INPUT_CHARS)) or self.max_output_chars < 1 or self.max_merge_rounds < 1 or (self.synthesis_evidence_chars is not None and self.synthesis_evidence_chars < 1):
             raise ValueError('Invalid Replay prompt budget')
 
 def _digest(value):
@@ -107,7 +108,8 @@ def validate_replay_payload(payload, graph_slice, *, allowed_ids=None):
 class ReplayBuilder:
     def __init__(self, generator, config=None):
         self.generator=generator
-        self.config=config or ReplayBuildConfig()
+        config=config or ReplayBuildConfig()
+        self.config=replace(config,max_input_chars=input_char_limit(generator,config.max_input_chars))
         self._record_failure=lambda *args: None
         self._admit_generation=None
 
@@ -167,7 +169,7 @@ class ReplayBuilder:
             validate_replay_payload(payload,graph_slice,allowed_ids=allowed_ids)
             return payload
         return validated_response(self.generator,REPLAY_SYSTEM,prompt,validate,self._record_failure,
-            build_feedback,self.config.max_input_chars-len(REPLAY_SYSTEM),stage='replay',
+            build_feedback,self.config.max_input_chars,stage='replay',
             admit_generation=self._admit_generation,
             request_context={'replay_phase':phase,'window_id':graph_slice.window.window_id,'page_id':page_id})
 

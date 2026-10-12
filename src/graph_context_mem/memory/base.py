@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from ..evolution_recovery import (GeneratedOutputValidationError, validated_response,
     build_feedback, INPUT_RESERVE, MEMORY_RECOVERY_POLICY, diagnostic_binding)
 from ..derived_models import ProjectEvolution, DecisionThread, ReplayEntry, Granularity
-from ..generation import TextGenerator
+from ..generation import TextGenerator, input_char_limit
 from ..prompts import MEMORY_SYSTEMS, render_memory_prompt
 from .models import MemoryCandidate, MemoryKind, MemoryScope
 
@@ -381,8 +381,9 @@ def _response_entries(prompt, response, entries):
 
 class GeneratedMemoryBuilder:
     kind: MemoryKind
-    def __init__(self, generator: TextGenerator, *, max_input_chars=32000):
-        if type(max_input_chars) is not int or max_input_chars<512: raise ValueError('invalid prompt budget')
+    def __init__(self, generator: TextGenerator, *, max_input_chars=None):
+        max_input_chars=input_char_limit(generator,max_input_chars)
+        if max_input_chars<512: raise ValueError('invalid prompt budget')
         self.generator=generator
         self.max_input_chars=max_input_chars
         self._record_failure=lambda *args: None
@@ -406,7 +407,7 @@ class GeneratedMemoryBuilder:
             if source.target_window_ids: entries=tuple(e for e in entries if e.window_id in source.target_window_ids)
             if not entries: continue
             rows={}
-            for prompt in _bounded_prompts(self.kind,source,entries,self.max_input_chars-INPUT_RESERVE):
+            for prompt in _bounded_prompts(self.kind,source,entries,self.max_input_chars-len(MEMORY_SYSTEMS[self.kind])-INPUT_RESERVE):
                 # Validate each fragment response before combining; invalid rows never disappear in deduplication.
                 def validate(response):
                     local_entries=_response_entries(prompt,response,entries)

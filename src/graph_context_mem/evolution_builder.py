@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from .evolution_recovery import (EvolutionValidationError, validated_response,
     build_feedback, row_validation, INPUT_RESERVE, RECOVERY_POLICY, diagnostic_binding)
 from .derived_models import ReplayEntry, ProjectEvolution, DecisionThread, WindowRelation
-from .generation import TextGenerator
+from .generation import TextGenerator, input_char_limit
 from .prompts import EVOLUTION_SYSTEM
 
 EVOLUTION_INPUT_CONTRACT = 'evolution-current-window-owner-catalog-v2'
@@ -252,9 +252,10 @@ def _apply(output,entry,windows,evidence,ph,dh,relations,*,row_offsets=None):
     return ph,dh,relations
 
 class EvolutionBuilder:
-    def __init__(self,generator:TextGenerator, *, max_input_chars=32000):
+    def __init__(self,generator:TextGenerator, *, max_input_chars=None):
         self.generator=generator
-        self.max_input_chars=max_input_chars
+        self.max_input_chars=input_char_limit(generator,max_input_chars)
+        if self.max_input_chars<512: raise ValueError('invalid prompt budget')
         self._record_failure=lambda *args: None
 
     @property
@@ -330,14 +331,14 @@ class EvolutionBuilder:
                 return json.dumps(make_payload(candidates),ensure_ascii=False,separators=(',',':'))
             pages=[]; page=[]
             for candidate in (*selected_projects,*selected_decisions):
-                if len(encode([*page,candidate]))>self.max_input_chars-INPUT_RESERVE:
+                if len(encode([*page,candidate]))>self.max_input_chars-len(EVOLUTION_SYSTEM)-INPUT_RESERVE:
                     if page: pages.append(page); page=[]
                 page.append(candidate)
             pages.append(page)
             output={'projects':[],'decisions':[],'relations':[]}
             base=(tuple(ph),tuple(dh),tuple(relations))
             for page in pages:
-                for prompt in _bounded_prompts(make_payload(page),self.max_input_chars-INPUT_RESERVE):
+                for prompt in _bounded_prompts(make_payload(page),self.max_input_chars-len(EVOLUTION_SYSTEM)-INPUT_RESERVE):
                     envelope=json.loads(prompt)
                     def validate(response):
                         candidate=_authenticate(response,envelope,entry)

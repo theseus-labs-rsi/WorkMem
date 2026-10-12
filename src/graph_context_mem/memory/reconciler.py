@@ -8,9 +8,13 @@ from datetime import date
 import hashlib
 import json
 import math
+from ..generation import input_char_limit, check_input_chars
 from .models import CanonicalMemory, MemoryCandidate, MemoryKind, MemoryScope, ReconcileDecision, ReconcileState
 
 ACTIONS = {'new','reinforce','revise','conflict','supersede','defer'}
+
+def alignment_system(target_type):
+    return 'Compare paired attributed claims and context; prior_history explains the latest target but is not an alternate current claim. Return action, target_type and '+target_type+'_id. Reinforce means equivalent claims. Use new for unrelated claims. Partial source fragments require defer whenever insufficient; each fragment decision must be independently supported. No promotion authority.'
 
 def _union(*values):
     return tuple(dict.fromkeys(x for value in values for x in value))
@@ -63,7 +67,8 @@ class MemoryReconciler:
         """Start a construction cycle with an authoritative retained ledger."""
         self._ledger={}
 
-    def __init__(self, embedding_provider, generator, *, max_input_chars=32000):
+    def __init__(self, embedding_provider, generator, *, max_input_chars=None):
+        max_input_chars=input_char_limit(generator,max_input_chars)
         if max_input_chars<512: raise ValueError('invalid alignment budget')
         self.embedding_provider=embedding_provider; self.generator=generator
         self.max_input_chars=max_input_chars; self._ledger={}
@@ -82,13 +87,14 @@ class MemoryReconciler:
         return sum(u*v for u,v in zip(x,y))/norm if norm else 0
 
     def _comparison_prompts(self,c,target,target_type,prior_history=()):
+        budget=self.max_input_chars-len(alignment_system(target_type))
         candidate={**asdict(c),'source_id':c.candidate_id}
         other={**asdict(target),'source_id':target.memory_id,
             'prior_history':[asdict(m) for m in prior_history if m.version!=target.version]}
         header={'target_type':target_type,'allowed_'+target_type+'_ids':[target.memory_id]}
         payload={**header,'candidate':candidate,'target':other,'comparison_index':0,'comparison_count':1}
         encode=lambda row:json.dumps(row,ensure_ascii=False,separators=(',',':'))
-        if len(encode(payload))<=self.max_input_chars:
+        if len(encode(payload))<=budget:
             yield encode(payload); return
         # Every bounded call contains both attributed claims AND context. Each
         # source JSON component is covered losslessly; round-robin repetition
@@ -97,7 +103,7 @@ class MemoryReconciler:
             text=encode(value); result=[]; offset=0
             # JSON escaping can expand serialized JSON again. Use a conservative
             # per-component budget then enforce the final complete prompt bound.
-            size=max(1,(self.max_input_chars-1000)//32)
+            size=max(1,(budget-1000)//32)
             while offset<len(text):
                 chunk=text[offset:offset+size]
                 result.append({'format':'serialized-json','offset':offset,'total_chars':len(text),'text':chunk})
@@ -113,7 +119,7 @@ class MemoryReconciler:
                     'available_from':row['available_from'],'source_version':row.get('version'),
                     'statement_fragment':claim[i%len(claim)],'context_fragment':context[i%len(context)]}
             prompt=encode(pair)
-            if len(prompt)>self.max_input_chars: raise ValueError('alignment prompt budget too small for provenance')
+            if len(prompt)>budget: raise ValueError('alignment prompt budget too small for provenance')
             yield prompt
 
     def _alignment(self,c,matches,history, *, target_type='memory'):
@@ -129,7 +135,9 @@ class MemoryReconciler:
             contexts=[m for m in history if m.memory_id==target.memory_id and m.available_from<=c.available_from]
             decisions=[]
             for prompt in self._comparison_prompts(c,target,target_type,contexts):
-                response=self.generator.generate_json(system='Compare paired attributed claims and context; prior_history explains the latest target but is not an alternate current claim. Return action, target_type and '+target_type+'_id. Reinforce means equivalent claims. Use new for unrelated claims. Partial source fragments require defer whenever insufficient; each fragment decision must be independently supported. No promotion authority.',prompt=prompt)
+                system=alignment_system(target_type)
+                check_input_chars(system,prompt,self.max_input_chars)
+                response=self.generator.generate_json(system=system,prompt=prompt)
                 action=response.get('action'); mid=response.get(target_type+'_id')
                 if response.get('target_type','memory')!=target_type or action not in ACTIONS or (
                     action in {'new','defer'} and mid is not None) or (
