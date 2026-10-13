@@ -75,7 +75,8 @@ def validation_error_data(error):
 def build_feedback(error):
     allowed=error.allowed_scope
     reference_errors=getattr(error,'reference_errors',None)
-    if not reference_errors and len(json.dumps(allowed,ensure_ascii=False))>256:
+    validation_errors=getattr(error,'validation_errors',None)
+    if not reference_errors and validation_errors is None and len(json.dumps(allowed,ensure_ascii=False))>256:
         allowed={'instruction':'Use only the exact allowed values in the original request envelope.',
             'allowed_value_count':len(allowed)}
     feedback={'instruction':'Repair every raw row in _failed_response using only original evidence and allowed IDs. '
@@ -84,6 +85,7 @@ def build_feedback(error):
             **validation_error_data(error),
             'allowed_scope':allowed}
     if reference_errors: feedback['reference_errors']=deepcopy(reference_errors)
+    if validation_errors is not None: feedback['validation_errors']=deepcopy(validation_errors)
     return feedback
 
 def _record(record_failure,original,response,error,attempt,context):
@@ -337,6 +339,8 @@ class FailureRecorder:
             'failed_output':response}
         if getattr(error,'reference_errors',None):
             record['error']['reference_errors']=error.reference_errors
+        if getattr(error,'validation_errors',None) is not None:
+            record['error']['validation_errors']=error.validation_errors
         if isinstance(error,GenerationParseError):
             diagnostic=error.private_diagnostic
             body=diagnostic['http_response_body']

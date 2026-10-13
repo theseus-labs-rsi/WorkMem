@@ -13,6 +13,7 @@ from .generation import TextGenerator, input_char_limit
 from .prompts import EVOLUTION_SYSTEM
 
 EVOLUTION_INPUT_CONTRACT = 'evolution-current-window-owner-catalog-v2'
+EVOLUTION_FEEDBACK_CONTRACT = 'evolution-full-validation-feedback-v1'
 STATUSES = {'open', 'decided', 'implemented', 'revised', 'rejected', 'superseded'}
 SEMANTIC_RELATIONS = {'continues','branches','merges','supplements','revises',
     'conflicts','depends_on','blocks','transitions','supports','contradicts','resolves'}
@@ -251,6 +252,83 @@ def _apply(output,entry,windows,evidence,ph,dh,relations,*,row_offsets=None):
                             ph.append(linked); projects[pid]=linked
     return ph,dh,relations
 
+def _validation_errors(response,envelope,entry,base):
+    """Read independently checkable failures, without committing response rows.
+
+    Only this request page and strictly valid project declarations supply IDs.
+    Schema/business failures remain the strict validator's primary exception.
+    """
+    if not isinstance(response,dict): return []
+    page_projects={p['project_id'] for p in envelope['project_catalog']}
+    page_decisions={d['decision_id'] for d in envelope['decision_catalog']}
+    windows=set(envelope['known_windows']); evidence=set(envelope['known_evidence'])
+    local_refs={}
+    project_rows=response.get('projects',[])
+    if isinstance(project_rows,list):
+        for row in project_rows:
+            if not isinstance(row,dict): continue
+            ref=row.get('local_ref','')
+            if not isinstance(ref,str) or not ref or ref in local_refs: continue
+            try:
+                candidate=_authenticate({'projects':[row]},envelope,entry)
+                _apply(candidate,entry,windows,evidence,*base)
+            except EvolutionValidationError:
+                continue
+            existing=row.get('existing_id','')
+            # The strict trial derives the canonical ID for new declarations.
+            local_refs[ref]=existing or stable_id('project',row['evidence_node_ids'][0],row['name'])
+    errors=[]; seen_refs=set()
+    def add(message,kind,index,field,value,allowed):
+        error=EvolutionValidationError.from_message(message)
+        errors.append({'code':error.code,'field_path':f'{kind}[{index}].{field}',
+            'bad_value':deepcopy(value),'allowed_scope':sorted(allowed)})
+    for kind in ('projects','decisions','relations'):
+        rows=response.get(kind,[])
+        if not isinstance(rows,list): continue
+        for index,row in enumerate(rows):
+            if not isinstance(row,dict): continue
+            ids=row.get('evidence_node_ids',[])
+            if isinstance(ids,list) and all(isinstance(v,str) and v for v in ids):
+                if not ids or not set(ids)<=evidence:
+                    add('unknown evidence outside response prompt',kind,index,'evidence_node_ids',ids,evidence)
+            wid=row.get('window_id',entry.window_id)
+            if isinstance(wid,str) and wid not in windows:
+                add('unknown or future window outside response prompt',kind,index,'window_id',wid,windows)
+            if kind=='relations':
+                for field in ('from_id','to_id'):
+                    value=row.get(field,'')
+                    if isinstance(value,str) and value not in windows:
+                        add('unknown or future window outside response prompt',kind,index,field,value,windows)
+                rel=row.get('relation_type','')
+                if isinstance(rel,str) and rel not in SEMANTIC_RELATIONS:
+                    add('invalid semantic relation',kind,index,'relation_type',rel,SEMANTIC_RELATIONS)
+                continue
+            existing=row.get('existing_id','')
+            catalog=page_projects if kind=='projects' else page_decisions
+            if isinstance(existing,str) and existing and existing not in catalog:
+                add('unknown existing ID outside response prompt',kind,index,'existing_id',existing,catalog)
+            if kind=='projects':
+                ref=row.get('local_ref','')
+                if isinstance(ref,str) and ref:
+                    if ref in seen_refs:
+                        add('duplicate response-local project reference',kind,index,'local_ref',ref,())
+                    seen_refs.add(ref)
+                continue
+            ref=row.get('project_ref',''); pid=row.get('project_id','')
+            if isinstance(ref,str) and ref and ref not in local_refs:
+                add('unknown response-local project reference',kind,index,'project_ref',ref,local_refs)
+            if isinstance(pid,str) and pid:
+                if isinstance(ref,str) and ref in local_refs:
+                    if pid!=local_refs[ref]:
+                        add('conflicting project reference',kind,index,'project_id',pid,(local_refs[ref],))
+                elif pid not in page_projects:
+                    add('unknown project ID outside response prompt',kind,index,'project_id',pid,page_projects)
+            status=row.get('status','')
+            if isinstance(status,str) and status not in STATUSES:
+                add('invalid decision status',kind,index,'status',status,STATUSES)
+    return errors
+
+
 class EvolutionBuilder:
     def __init__(self,generator:TextGenerator, *, max_input_chars=None):
         self.generator=generator
@@ -263,7 +341,8 @@ class EvolutionBuilder:
         signature=getattr(self.generator,'cache_signature',None)
         if callable(signature): signature=signature()
         return {'generator':signature,'recovery_policy':RECOVERY_POLICY,'input_reserve':INPUT_RESERVE,
-            'input_contract':EVOLUTION_INPUT_CONTRACT}
+            'input_contract':EVOLUTION_INPUT_CONTRACT,
+            'validation_feedback_contract':EVOLUTION_FEEDBACK_CONTRACT}
 
     @contextmanager
     def validation_diagnostics(self,root):
@@ -341,10 +420,25 @@ class EvolutionBuilder:
                 for prompt in _bounded_prompts(make_payload(page),self.max_input_chars-len(EVOLUTION_SYSTEM)-INPUT_RESERVE):
                     envelope=json.loads(prompt)
                     def validate(response):
-                        candidate=_authenticate(response,envelope,entry)
-                        combined={key:[*output[key],*candidate[key]] for key in output}
-                        trial=_apply(combined,entry,windows,evidence,*base,
-                                     row_offsets={key:len(output[key]) for key in output})
+                        try:
+                            candidate=_authenticate(response,envelope,entry)
+                            combined={key:[*output[key],*candidate[key]] for key in output}
+                            trial=_apply(combined,entry,windows,evidence,*base,
+                                         row_offsets={key:len(output[key]) for key in output})
+                        except EvolutionValidationError as error:
+                            # Auxiliary diagnostics must never replace the original
+                            # strict exception, including malformed JSON structures.
+                            try:
+                                error.validation_errors=_validation_errors(response,envelope,entry,base)
+                                if error.allowed_scope is None:
+                                    for diagnostic in error.validation_errors:
+                                        if (diagnostic['code']==error.code
+                                                and diagnostic['field_path']==error.field_path):
+                                            error.allowed_scope=deepcopy(diagnostic['allowed_scope'])
+                                            break
+                            except Exception:
+                                pass
+                            raise
                         return combined,trial
                     output,(ph,dh,relations)=validated_response(
                         self.generator,EVOLUTION_SYSTEM,prompt,validate,
