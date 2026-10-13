@@ -116,15 +116,13 @@ candidate evidence/windows must come from the selected granularity only. Never
 label contextual evidence from a different layer as this layer's support.
 '''
 MEMORY_SYSTEMS = {
-    'fact': _MEMORY_COMMON + '''Extract effective state, constraints, responsibilities
-or decisions; generic project/background knowledge remains Replay and yields no
-candidate. Attributes require effective_time (ISO date), source_authority,
-current_state, task_effect (state/constraint/responsibility/decision). Ground
-authority and task effect in supplied metadata or an effective source decision.
-current_state must quote actual source state or trusted current_state metadata;
-effective_time must be a source window date, supporting decision valid_from, or
-trusted effective_time metadata
-(source_authority is the decision ID and current_state equals its decision).''',
+    'fact': _MEMORY_COMMON + '''Require task_effect=state/constraint/responsibility/decision,
+source_authority,current_state,effective_time (ISO date). Effect/authority need supported
+metadata/effective decision (authority=ID,state=decision); status=open/decision=null has none.
+State quotes source/trusted metadata; date=window/decision valid_from/trusted metadata.
+Initially no Fact candidates without authority; background stays Replay. Corrections:
+retain every failed raw row, statement/scope/evidence/grounded state. Background only:
+task_effect=background; omit source_authority/source_authority_ref; validate all fields.''',
     'procedure': _MEMORY_COMMON + '''Extract reusable procedures. Attributes require
 nonempty string arrays preconditions, steps (ordered), checks, exceptions.
 One successful experience does not automatically establish a procedure.''',

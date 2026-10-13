@@ -710,8 +710,27 @@ class GeneratedMemoryBuilder:
         result={'generator':signature,'recovery_policy':MEMORY_RECOVERY_POLICY,'input_reserve':INPUT_RESERVE,
             'reference_contract':MEMORY_REFERENCE_CONTRACT_VERSION,
             'validation_feedback_contract':MEMORY_VALIDATION_FEEDBACK_CONTRACT_VERSION}
-        if self.kind==MemoryKind.FACT: result['grounding_contract']='strict-fact-authority-state-v2'
+        if self.kind==MemoryKind.FACT:
+            result['grounding_contract']='strict-fact-authority-state-v2'
+            result['authority_recovery_contract']='fact-no-authority-guidance-v1'
         return result
+
+    def _validation_feedback(self,error):
+        feedback=build_feedback(error)
+        if self.kind==MemoryKind.FACT:
+            for item in feedback.get('validation_errors',[]):
+                if (item.get('code') in {'unsupported_fact_source_authority','nonempty_memory_text_required'}
+                        and item.get('allowed_scope')==[]
+                        and item.get('field_path','').endswith(
+                            ('.attributes.source_authority','.attributes.source_authority_ref'))):
+                    item['recovery_guidance']='fact_no_authority_guidance'
+                    feedback['fact_no_authority_guidance']=(
+                        'No eligible authority exists for this supported row. Keep the row, original statement, '
+                        'scope and evidence; never invent or borrow authority or emit empty placeholders. '
+                        'If evidence only supports background, use task_effect=background and '
+                        'omit source_authority/source_authority_ref; retain grounded state. '
+                        'Repair all other errors; every other field still must pass strict validation.')
+        return feedback
 
     @contextmanager
     def validation_diagnostics(self,root):
@@ -761,7 +780,7 @@ class GeneratedMemoryBuilder:
                         recorder.excluded(original,response,exclusions,context,attempt)
                     return {'excluded_rows':exclusions}
                 candidates=validated_response(self.generator,MEMORY_SYSTEMS[self.kind],prompt,validate,
-                    self._record_failure,build_feedback,self.max_input_chars,stage='memory',kind=str(self.kind),
+                    self._record_failure,self._validation_feedback,self.max_input_chars,stage='memory',kind=str(self.kind),
                     observe_success=observe if self.kind==MemoryKind.FACT else None)
                 for candidate in candidates:
                     row={key:getattr(candidate,key) for key in ('statement','explicit',
