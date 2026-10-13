@@ -13,10 +13,12 @@ from ..evolution_recovery import (GeneratedOutputValidationError, validated_resp
 from ..derived_models import ProjectEvolution, DecisionThread, ReplayEntry, Granularity
 from ..generation import TextGenerator, input_char_limit
 from ..prompts import MEMORY_SYSTEMS, render_memory_prompt
+from ..memory_references import memory_reference_catalog, resolve_memory_references
 from .models import MemoryCandidate, MemoryKind, MemoryScope
 
 BUILDER_VERSION = 'typed-memory-v1'
 CANDIDATE_CONTRACT_VERSION = 'complete-candidate-content-v2'
+MEMORY_REFERENCE_CONTRACT_VERSION = 'request-local-readable-memory-references-v1'
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +146,7 @@ def _bounded_prompts(kind, source, entries, budget):
         return result
     context={'project':context_view(source.project,'project_id',('goal','current_state')),
         'historical_replay_count':len(source.replay_entries)-len(entries),
-        'history_policy':'nearest earlier same-layer Replay plus current Evolution; complete history retained in source artifacts'}
+        'history_policy':'nearest earlier same-layer Replay/current Evolution; full history in artifacts'}
     earlier=[e for e in source.replay_entries if e.granularity==focus
         and e.window_id not in target_windows and e.end_date<=min(t.end_date for t in entries)]
     if earlier:
@@ -165,6 +167,8 @@ def _bounded_prompts(kind, source, entries, budget):
             supports[e.window_id][1].extend(n for n in ids if n not in supports[e.window_id][1])
         for e,ids in supports.values():
             header={'kind':str(kind),'project_id':source.project.project_id,
+                'memory_reference_catalog':memory_reference_catalog(source.project.project_id,
+                    tuple(d for d in source.decisions if source_type=='decision' and d.decision_id==source_id)),
                 'granularity':str(focus),'source_type':source_type,'source_id':source_id,
                 'source_version':fields['version'],
                 'window_id':e.window_id,'source_granularity':str(e.granularity),
@@ -263,7 +267,7 @@ def _backed_decisions(source, ids, windows):
         if set(ids).intersection(d.evidence_node_ids) and set(windows).intersection(d.window_ids)}
 
 
-def _reference_errors(payload, source, entries):
+def _reference_errors(payload, source, entries, *, raw=None, catalog=None):
     """Report raw references without altering rows or validating a repaired shadow."""
     errors=[]
     if not isinstance(payload,dict) or not isinstance(payload.get('candidates'),list): return errors
@@ -274,8 +278,10 @@ def _reference_errors(payload, source, entries):
         except ValueError as error: message=str(error)
         else:
             if _within_reference_scope(ids,allowed): return
-        errors.append(validation_error_data(GeneratedOutputValidationError(
-            message.replace(' ','_'),message,f'candidates[{index}].{field}',value,allowed)))
+        error=GeneratedOutputValidationError(
+            message.replace(' ','_'),message,f'candidates[{index}].{field}',value,allowed)
+        if raw is not None: _wire_reference_error(error,raw,catalog)
+        errors.append(validation_error_data(error))
     for index,row in enumerate(payload['candidates']):
         if not isinstance(row,dict): continue
         scope=row.get('scope',{})
@@ -297,6 +303,26 @@ def _reference_errors(payload, source, entries):
                 sorted(_backed_decisions(source,ids,windows)),
                 'unknown or unsupported candidate decision')
     return errors
+
+
+def _wire_reference_error(error, raw, catalog):
+    """Keep semantic validator diagnostics in the model's original field names."""
+    fields={'scope.project_ids':('scope.project_refs','projects'),
+        'decision_thread_ids':('decision_thread_refs','decisions'),
+        'attributes.source_authority':('attributes.source_authority_ref','decisions')}
+    for field,(ref,directory) in fields.items():
+        if not error.field_path.endswith('].'+field): continue
+        index=int(error.field_path.split('[')[1].split(']')[0])
+        target=raw['candidates'][index]
+        parts=ref.split('.')
+        if len(parts)==2: target=target.get(parts[0],{})
+        if not isinstance(target,dict) or parts[-1] not in target: break
+        error.field_path=error.field_path[:-len(field)]+ref
+        error.bad_value=deepcopy(target[parts[-1]])
+        if isinstance(error.allowed_scope,(list,tuple,set)):
+            error.allowed_scope=[key for key,value in catalog[directory].items() if value in error.allowed_scope]
+        break
+    return error
 
 
 def validate_candidates(payload, kind, source, entries, cutoff):
@@ -447,7 +473,8 @@ class GeneratedMemoryBuilder:
     def cache_signature(self):
         signature=getattr(self.generator,'cache_signature',None)
         if callable(signature): signature=signature()
-        return {'generator':signature,'recovery_policy':MEMORY_RECOVERY_POLICY,'input_reserve':INPUT_RESERVE}
+        return {'generator':signature,'recovery_policy':MEMORY_RECOVERY_POLICY,'input_reserve':INPUT_RESERVE,
+            'reference_contract':MEMORY_REFERENCE_CONTRACT_VERSION}
 
     @contextmanager
     def validation_diagnostics(self,root):
@@ -463,12 +490,16 @@ class GeneratedMemoryBuilder:
             if not entries: continue
             rows={}
             for prompt in _bounded_prompts(self.kind,source,entries,self.max_input_chars-len(MEMORY_SYSTEMS[self.kind])-INPUT_RESERVE):
+                catalog=json.loads(prompt)['memory_reference_catalog']
                 # Validate each fragment response before combining; invalid rows never disappear in deduplication.
                 def validate(response):
                     local_entries=_response_entries(prompt,response,entries)
-                    try: return validate_candidates(deepcopy(response),self.kind,source,local_entries,cutoff)
+                    decoded=resolve_memory_references(response,catalog)
+                    try: return validate_candidates(decoded,self.kind,source,local_entries,cutoff)
                     except GeneratedOutputValidationError as error:
-                        error.reference_errors=_reference_errors(response,source,local_entries)
+                        error.reference_errors=_reference_errors(decoded,source,local_entries,
+                            raw=response,catalog=catalog)
+                        _wire_reference_error(error,response,catalog)
                         raise
                 candidates=validated_response(self.generator,MEMORY_SYSTEMS[self.kind],prompt,validate,
                     self._record_failure,build_feedback,self.max_input_chars,stage='memory',kind=str(self.kind))
