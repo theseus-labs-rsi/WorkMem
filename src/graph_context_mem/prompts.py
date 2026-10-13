@@ -122,7 +122,11 @@ metadata/effective decision (authority=ID,state=decision); status=open/decision=
 State quotes source/trusted metadata; date=window/decision valid_from/trusted metadata.
 Initially no Fact candidates without authority; background stays Replay. Corrections:
 retain every failed raw row, statement/scope/evidence/grounded state. Background only:
-task_effect=background; omit source_authority/source_authority_ref; validate all fields.''',
+task_effect=background; omit source_authority/source_authority_ref; validate all fields.
+For supported background rows, current_state is optional: retain grounded values,
+omit unsupported optional values during correction. Task-related current_state
+remains required; never downgrade task_effect merely to bypass a state error.
+With decision authority, current_state must exactly equal that decision.''',
     'procedure': _MEMORY_COMMON + '''Extract reusable procedures. Attributes require
 nonempty string arrays preconditions, steps (ordered), checks, exceptions.
 One successful experience does not automatically establish a procedure.''',

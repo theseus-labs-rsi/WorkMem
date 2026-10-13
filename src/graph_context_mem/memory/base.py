@@ -713,6 +713,7 @@ class GeneratedMemoryBuilder:
         if self.kind==MemoryKind.FACT:
             result['grounding_contract']='strict-fact-authority-state-v2'
             result['authority_recovery_contract']='fact-no-authority-guidance-v1'
+            result['state_recovery_contract']='fact-state-grounding-guidance-v1'
         return result
 
     def _validation_feedback(self,error):
@@ -730,6 +731,17 @@ class GeneratedMemoryBuilder:
                         'If evidence only supports background, use task_effect=background and '
                         'omit source_authority/source_authority_ref; retain grounded state. '
                         'Repair all other errors; every other field still must pass strict validation.')
+                if (item.get('code') in {'unsupported_fact_current_state','nonempty_memory_text_required'}
+                        and item.get('field_path','').endswith('.attributes.current_state')):
+                    item['recovery_guidance']='fact_state_grounding_guidance'
+                    feedback['fact_state_grounding_guidance']=(
+                        'Repair every reported row and error; keep each original statement, scope and evidence. '
+                        'Retain grounded current_state. For a row already supported only as background, '
+                        'omit unsupported optional current_state; never invent state or emit placeholders. '
+                        'Do not change task_effect to background merely to bypass a state error. '
+                        'Task-related current_state remains required and grounded in the allowed source text '
+                        'or trusted metadata. With a decision authority, current_state must exactly equal '
+                        'that authority decision, not another allowed text. All other fields still require strict validation.')
         return feedback
 
     @contextmanager
