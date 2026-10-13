@@ -8,7 +8,10 @@ from datetime import date
 import hashlib
 import json
 import math
+import uuid
 from ..generation import input_char_limit, check_input_chars
+from ..evolution_recovery import (GeneratedOutputValidationError, diagnostic_binding,
+    _record, RECONCILIATION_DIAGNOSTIC_POLICY)
 from .models import CanonicalMemory, MemoryCandidate, MemoryKind, MemoryScope, ReconcileDecision, ReconcileState
 
 ACTIONS = {'new','reinforce','revise','conflict','supersede','defer'}
@@ -72,6 +75,17 @@ class MemoryReconciler:
         if max_input_chars<512: raise ValueError('invalid alignment budget')
         self.embedding_provider=embedding_provider; self.generator=generator
         self.max_input_chars=max_input_chars; self._ledger={}
+        self._record_failure=lambda *args: None
+
+    def validation_diagnostics(self,root):
+        return diagnostic_binding(self,root,'reconciliation')
+
+    @property
+    def cache_signature(self):
+        signature=getattr(self.generator,'cache_signature',None)
+        if callable(signature): signature=signature()
+        return {'generator':signature,'max_input_chars':self.max_input_chars,
+            'diagnostic_contract':RECONCILIATION_DIAGNOSTIC_POLICY}
 
     def _score(self,a,b):
         # Lossless fragments also prevent huge embedding requests.
@@ -87,40 +101,59 @@ class MemoryReconciler:
         return sum(u*v for u,v in zip(x,y))/norm if norm else 0
 
     def _comparison_prompts(self,c,target,target_type,prior_history=()):
-        budget=self.max_input_chars-len(alignment_system(target_type))
+        system=alignment_system(target_type)
+        budget=self.max_input_chars-len(system)
         candidate={**asdict(c),'source_id':c.candidate_id}
         other={**asdict(target),'source_id':target.memory_id,
             'prior_history':[asdict(m) for m in prior_history if m.version!=target.version]}
         header={'target_type':target_type,'allowed_'+target_type+'_ids':[target.memory_id]}
         payload={**header,'candidate':candidate,'target':other,'comparison_index':0,'comparison_count':1}
         encode=lambda row:json.dumps(row,ensure_ascii=False,separators=(',',':'))
-        if len(encode(payload))<=budget:
-            yield encode(payload); return
-        # Every bounded call contains both attributed claims AND context. Each
-        # source JSON component is covered losslessly; round-robin repetition
-        # pairs unequal fragment counts without dropping any source tail.
-        def fragments(value):
-            text=encode(value); result=[]; offset=0
-            # JSON escaping can expand serialized JSON again. Use a conservative
-            # per-component budget then enforce the final complete prompt bound.
-            size=max(1,(budget-1000)//32)
-            while offset<len(text):
-                chunk=text[offset:offset+size]
-                result.append({'format':'serialized-json','offset':offset,'total_chars':len(text),'text':chunk})
-                offset+=len(chunk)
-            return result
-        claims=[fragments(row['statement']) for row in (candidate,other)]
-        contexts=[fragments({k:v for k,v in row.items() if k!='statement'}) for row in (candidate,other)]
-        count=max(map(len,(*claims,*contexts)))
-        for i in range(count):
-            pair={**header,'comparison_index':i,'comparison_count':count}
-            for key,row,claim,context in zip(('candidate','target'),(candidate,other),claims,contexts):
-                pair[key]={'source_id':row['source_id'],'kind':row['kind'],
-                    'available_from':row['available_from'],'source_version':row.get('version'),
-                    'statement_fragment':claim[i%len(claim)],'context_fragment':context[i%len(context)]}
-            prompt=encode(pair)
-            if len(prompt)>budget: raise ValueError('alignment prompt budget too small for provenance')
-            yield prompt
+        original_prompt=prompt=None
+        try:
+            original_prompt=prompt=encode(payload)
+            if len(prompt)<=budget:
+                yield prompt; return
+            # Every bounded call contains both attributed claims AND context. Each
+            # source JSON component is covered losslessly; round-robin repetition
+            # pairs unequal fragment counts without dropping any source tail.
+            def fragments(value):
+                text=encode(value); result=[]; offset=0
+                # JSON escaping can expand serialized JSON again. Use a conservative
+                # per-component budget then enforce the final complete prompt bound.
+                size=max(1,(budget-1000)//32)
+                while offset<len(text):
+                    chunk=text[offset:offset+size]
+                    result.append({'format':'serialized-json','offset':offset,'total_chars':len(text),'text':chunk})
+                    offset+=len(chunk)
+                return result
+            claims=[fragments(row['statement']) for row in (candidate,other)]
+            contexts=[fragments({k:v for k,v in row.items() if k!='statement'}) for row in (candidate,other)]
+            count=max(map(len,(*claims,*contexts)))
+            for i in range(count):
+                pair={**header,'comparison_index':i,'comparison_count':count}
+                for key,row,claim,context in zip(('candidate','target'),(candidate,other),claims,contexts):
+                    pair[key]={'source_id':row['source_id'],'kind':row['kind'],
+                        'available_from':row['available_from'],'source_version':row.get('version'),
+                        'statement_fragment':claim[i%len(claim)],'context_fragment':context[i%len(context)]}
+                prompt=encode(pair)
+                if len(prompt)>budget: raise ValueError('alignment prompt budget too small for provenance')
+                yield prompt
+        except Exception as error:
+            # Packing can fail before _alignment receives any request. Retain the
+            # shared complete source and the actual serialized attempt separately.
+            request={'system':system}
+            if original_prompt is not None:
+                request['original_input_chars']=len(system)+len(original_prompt)
+            if prompt is not None:
+                request.update(envelope=json.loads(prompt),prompt=prompt)
+                error.actual_chars=len(system)+len(prompt)
+                error.allowed_chars=self.max_input_chars
+            original=json.loads(original_prompt) if original_prompt is not None else payload
+            _record(self._record_failure,original,None,error,1,
+                {'stage':'reconciliation','phase':'packing','correlation_id':uuid.uuid4().hex,
+                 'request':request})
+            raise
 
     def _alignment(self,c,matches,history, *, target_type='memory'):
         exact=[m for m in matches if m.statement==c.statement and m.scope==c.scope]
@@ -136,13 +169,33 @@ class MemoryReconciler:
             decisions=[]
             for prompt in self._comparison_prompts(c,target,target_type,contexts):
                 system=alignment_system(target_type)
-                check_input_chars(system,prompt,self.max_input_chars)
-                response=self.generator.generate_json(system=system,prompt=prompt)
-                action=response.get('action'); mid=response.get(target_type+'_id')
-                if response.get('target_type','memory')!=target_type or action not in ACTIONS or (
-                    action in {'new','defer'} and mid is not None) or (
-                    action not in {'new','defer'} and mid!=target.memory_id):
-                    raise ValueError('invalid alignment action or target ID')
+                original=json.loads(prompt)
+                context={'stage':'reconciliation','correlation_id':uuid.uuid4().hex,
+                    'request':{'system':system,'envelope':original}}
+                response=None
+                phase='input_budget'
+                try:
+                    check_input_chars(system,prompt,self.max_input_chars)
+                    phase='generation'
+                    response=self.generator.generate_json(system=system,prompt=prompt)
+                    phase='output_validation'
+                    def invalid(field,value,allowed):
+                        raise GeneratedOutputValidationError('invalid_alignment',
+                            'invalid alignment action or target ID',field,value,allowed)
+                    if not isinstance(response,dict): invalid('response',response,{'type':'object'})
+                    action=response.get('action'); mid=response.get(target_type+'_id')
+                    if response.get('target_type','memory')!=target_type:
+                        invalid('target_type',response.get('target_type'),[target_type])
+                    if not isinstance(action,str) or action not in ACTIONS:
+                        invalid('action',action,sorted(ACTIONS))
+                    allowed=[None] if action in {'new','defer'} else [target.memory_id]
+                    if mid not in allowed: invalid(target_type+'_id',mid,allowed)
+                except Exception as error:
+                    if phase=='input_budget':
+                        error.actual_chars=len(system)+len(prompt)
+                        error.allowed_chars=self.max_input_chars
+                    _record(self._record_failure,original,response,error,1,{**context,'phase':phase})
+                    raise
                 decisions.append((action,mid))
             # Require complete source coverage and unanimous supported decisions;
             # one defer or conflict between fragments blocks this alignment.

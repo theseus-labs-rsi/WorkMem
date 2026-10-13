@@ -228,10 +228,9 @@ class Navigation:
         graph, visible, windows, _ = state
         if kind == 'channels':
             targets = [('channel',key) for key,c in sorted(graph.channels.items())
-                if not start_date or any(graph.nodes[n].graph_date >= start_date for n in c.member_node_ids)]
-            if end_date:
-                targets = [(category,key) for category,key in targets if any(
-                    graph.nodes[n].graph_date <= end_date for n in graph.channels[key].member_node_ids)]
+                if any((not start_date or graph.nodes[n].graph_date >= start_date) and
+                    (not end_date or graph.nodes[n].graph_date <= end_date)
+                    for n in c.member_node_ids)]
         elif kind == 'windows':
             targets = [('window',key) for key,w in sorted(windows.items(),
                 key=lambda pair:(pair[1].start_date,pair[1].end_date,pair[1].granularity.value,pair[0]))

@@ -149,5 +149,6 @@ class UnifiedRetriever:
             'raw_available':self.raw_retriever is not None}
         package=build_unified_package(profile=profile,plan=plan,lane_matches=grouped,coverage=coverage,
             reference_time=cutoff,max_chars=request.max_chars,raw_result=raw_result,
-            graph=self.raw_retriever.graph if self.raw_retriever else None,query=request.query)
+            graph=self.raw_retriever.graph if self.raw_retriever else None,query=request.query,
+            task_context=None if request.task_context is None else dict(request.task_context))
         return UnifiedRetrievalResult(profile,plan,grouped,coverage,tuple(handles),package,raw_result)

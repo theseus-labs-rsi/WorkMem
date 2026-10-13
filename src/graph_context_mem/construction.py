@@ -405,7 +405,9 @@ class ConstructionPipeline:
             path='checkpoints/reconciliation/'+dependency+'.jsonl'
             if (build/path).exists(): memory=self._rows(build,path,ReconcileState)[0]
             else:
-                rebuilt=self.reconciler.reconcile(safe_versions,ordered_candidates,prior_candidates=prior_candidates)
+                diagnostics=getattr(self.reconciler,'validation_diagnostics',None)
+                with diagnostics(build/'private'/'reconciliation-validation') if diagnostics else nullcontext():
+                    rebuilt=self.reconciler.reconcile(safe_versions,ordered_candidates,prior_candidates=prior_candidates)
                 complete_versions,_=_merge_versions(tuple(versions),rebuilt.versions,'memory_id',authoritative=True)
                 memory=replace(rebuilt,versions=complete_versions,current=current_view(complete_versions))
                 self.store.write_jsonl(build,path,(memory,))

@@ -71,6 +71,17 @@ def _raw(item):
     if hasattr(item,'raw'): return item.raw
     return asdict(item) if is_dataclass(item) else vars(item)
 
+def _original_content(raw):
+    """Select a declared content field, never an arbitrary metadata string."""
+    content={'text','content','body','markdown','transcript','message'}
+    metadata={'metadata','collaboration','collab_info','author','creator','permissions','links',
+        'source_role','url','node_id','node_type','graph_date'}
+    for path,text in _strings(raw):
+        keys=[part.lower() for part in path if isinstance(part,str)]
+        if any(key in metadata or key.endswith('_id') or key.endswith('_date') for key in keys): continue
+        if keys and keys[-1] in content: return path,text
+    return None
+
 def _atomic(path, payload):
     path.parent.mkdir(parents=True,exist_ok=True)
     fd,name=tempfile.mkstemp(dir=path.parent,prefix='.checkpoint-')
@@ -186,6 +197,7 @@ class ReplayBuilder:
                 'synthesis':{'policy':SYNTHESIS_INPUT_POLICY,'reserve':self.synthesis_input_reserve,
                     'limit':self.synthesis_input_limit}},
             'lower_level_replay':LOWER_REPLAY_POLICY,
+            'lower_reference_anchor_contract':'original-content-fragment-v2',
             'synthesis_packing':{'policy':SYNTHESIS_PACKING_POLICY,'default_output_divisor':SYNTHESIS_OUTPUT_DIVISOR,
                 'minimum_chars':SYNTHESIS_EVIDENCE_FLOOR,'max_evidence_chars':self.synthesis_evidence_limit}}
 
@@ -354,43 +366,53 @@ class ReplayBuilder:
         from the contextual Replay. Complete raw facts take their normal path.
         """
         nodes={node.node_id:node for node in graph_slice.nodes}
+        # Check all anchors before admitting any lower-reference generation.
         for entry in entries:
-            node_id=entry.evidence_node_ids[0]
-            node=nodes.get(node_id)
-            if node is None: raise ValueError('Lower Replay has no original source node')
-            original=next(_strings(_raw(node)),None)
-            if original is None: raise ValueError('Lower Replay has no original source text')
-            content_path,text=original
-            fragment={'content_path':content_path,'offset':0,'text':text[:256],
-                'original_chars':len(text),'is_excerpt':len(text)>256}
-            anchor={'evidence_node_ids':[node_id],'original_fragment':fragment}
-            record=asdict(entry)
-            def fits(context):
-                return (len(json.dumps([anchor,context],ensure_ascii=False,separators=(',',':')))<=self.synthesis_evidence_limit
-                    and len(REPLAY_SYSTEM)+len(self._synthesis_prompt(graph_slice,[anchor],'lower-reference',[context]))<=self.synthesis_input_limit)
-            # Preserve as much actual original text as the immutable envelope
-            # permits; only this explicitly labeled raw excerpt can be shorter.
-            metadata={'entry_id':entry.entry_id,'version':entry.version,'reference_offset':0,
-                'reference_total_chars':len(json.dumps(record,ensure_ascii=False,separators=(',',':'))),'reference_text':''}
-            while not fits(metadata) and len(fragment['text'])>1:
-                fragment['text']=fragment['text'][:max(1,len(fragment['text'])//2)]
-                fragment['is_excerpt']=True
-            if fits(record):
-                yield [anchor],[record]
-                continue
-            serialized=json.dumps(record,ensure_ascii=False,separators=(',',':'))
-            offset=0
-            while offset<len(serialized):
-                length=min(self.config.page_chars,self.synthesis_evidence_limit,len(serialized)-offset)
-                part={'entry_id':entry.entry_id,'version':entry.version,'reference_offset':offset,
-                    'reference_total_chars':len(serialized),'reference_text':serialized[offset:offset+length]}
-                if not fits(dict(part,reference_text='')): raise ValueError('Lower Replay reference metadata exceeds budget')
-                while not fits(part):
-                    length//=2
-                    if not length: raise ValueError('Lower Replay reference metadata exceeds budget')
-                    part['reference_text']=serialized[offset:offset+length]
-                yield [anchor],[part]
-                offset+=length
+            for node_id in entry.evidence_node_ids:
+                if node_id not in nodes: raise ValueError('Lower Replay has no original source node')
+                if _original_content(_raw(nodes[node_id])) is None:
+                    raise ValueError('Lower Replay has no original source content')
+        for entry in entries:
+            # Each cited original has its own bounded request-local anchor.
+            for node_id in entry.evidence_node_ids:
+                yield from self._reference_node_batches(graph_slice,entry,node_id,nodes)
+
+    def _reference_node_batches(self,graph_slice,entry,node_id,nodes):
+        node=nodes.get(node_id)
+        if node is None: raise ValueError('Lower Replay has no original source node')
+        original=_original_content(_raw(node))
+        if original is None: raise ValueError('Lower Replay has no original source content')
+        content_path,text=original
+        fragment={'content_path':content_path,'offset':0,'text':text[:256],
+            'original_chars':len(text),'is_excerpt':len(text)>256}
+        anchor={'evidence_node_ids':[node_id],'original_fragment':fragment}
+        record=asdict(entry)
+        def fits(context):
+            return (len(json.dumps([anchor,context],ensure_ascii=False,separators=(',',':')))<=self.synthesis_evidence_limit
+                and len(REPLAY_SYSTEM)+len(self._synthesis_prompt(graph_slice,[anchor],'lower-reference',[context]))<=self.synthesis_input_limit)
+        # Preserve as much actual original text as the immutable envelope
+        # permits; only this explicitly labeled raw excerpt can be shorter.
+        metadata={'entry_id':entry.entry_id,'version':entry.version,'reference_offset':0,
+            'reference_total_chars':len(json.dumps(record,ensure_ascii=False,separators=(',',':'))),'reference_text':''}
+        while not fits(metadata) and len(fragment['text'])>1:
+            fragment['text']=fragment['text'][:max(1,len(fragment['text'])//2)]
+            fragment['is_excerpt']=True
+        if fits(record):
+            yield [anchor],[record]
+            return
+        serialized=json.dumps(record,ensure_ascii=False,separators=(',',':'))
+        offset=0
+        while offset<len(serialized):
+            length=min(self.config.page_chars,self.synthesis_evidence_limit,len(serialized)-offset)
+            part={'entry_id':entry.entry_id,'version':entry.version,'reference_offset':offset,
+                'reference_total_chars':len(serialized),'reference_text':serialized[offset:offset+length]}
+            if not fits(dict(part,reference_text='')): raise ValueError('Lower Replay reference metadata exceeds budget')
+            while not fits(part):
+                length//=2
+                if not length: raise ValueError('Lower Replay reference metadata exceeds budget')
+                part['reference_text']=serialized[offset:offset+length]
+            yield [anchor],[part]
+            offset+=length
 
     def _synthesize_references(self, graph_slice, checkpoint_dir, entries, fingerprint):
         results=[]
@@ -408,7 +430,8 @@ class ReplayBuilder:
         references=reference_provenance(graph_slice,lower_level_replay)
         checkpoint_dir=Path(checkpoint_dir)
         signature=self.cache_signature
-        page_signature={key:value for key,value in signature.items() if key!='lower_level_replay'}
+        page_signature={key:value for key,value in signature.items()
+            if key not in {'lower_level_replay','lower_reference_anchor_contract'}}
         fingerprint=_digest({'window':asdict(graph_slice.window),'run_id':graph_slice.run_id,'node_ids':graph_slice.node_ids,'edge_ids':graph_slice.edge_ids,'channel_ids':graph_slice.channel_ids,'nodes':[_raw(n) for n in graph_slice.nodes],'edges':[_raw(e) for e in graph_slice.edges],'channels':[_raw(c) for c in graph_slice.channels],'signature':signature,'lower_level_replay':references})
         checkpoint=checkpoint_dir/(_digest(graph_slice.window.window_id)+'.json')
         def read(path,key,allowed=None):

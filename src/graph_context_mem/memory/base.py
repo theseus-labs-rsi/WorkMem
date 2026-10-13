@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from ..evolution_recovery import (GeneratedOutputValidationError, validated_response,
     build_feedback, INPUT_RESERVE, MEMORY_RECOVERY_POLICY, diagnostic_binding,
-    validation_error_data)
+    validation_error_data, FailureRecorder)
 from ..derived_models import ProjectEvolution, DecisionThread, ReplayEntry, Granularity
 from ..generation import TextGenerator, input_char_limit
 from ..prompts import MEMORY_SYSTEMS, render_memory_prompt
@@ -19,6 +19,7 @@ from .models import MemoryCandidate, MemoryKind, MemoryScope
 BUILDER_VERSION = 'typed-memory-v1'
 CANDIDATE_CONTRACT_VERSION = 'complete-candidate-content-v2'
 MEMORY_REFERENCE_CONTRACT_VERSION = 'request-local-readable-memory-references-v1'
+MEMORY_VALIDATION_FEEDBACK_CONTRACT_VERSION = 'memory-full-validation-feedback-v1'
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,7 +326,251 @@ def _wire_reference_error(error, raw, catalog):
     return error
 
 
-def validate_candidates(payload, kind, source, entries, cutoff):
+def _check_fact_grounding(attributes, source, supporting, ids, backed, invalid, checked):
+    """Apply the same source-authority and state checks in strict and feedback paths."""
+    effect=attributes.get('task_effect')
+    background=effect not in {'state','constraint','responsibility','decision'}
+    authority=attributes.get('source_authority')
+    metadata_authorities={source.evidence_metadata[n]['source_authority'] for n in ids
+        if isinstance(source.evidence_metadata.get(n,{}).get('source_authority'),str)
+        and source.evidence_metadata[n]['source_authority'].strip()
+        and (background or source.evidence_metadata[n].get('task_effect')==effect)}
+    authorities=set(metadata_authorities)
+    authorities.update(d.decision_id for d in backed.values()
+        if d.status in {'decided','implemented','revised'} and d.decision)
+    if not background or 'source_authority' in attributes and authority not in (None,''):
+        checked_authority=checked(_text,'attributes.source_authority',authority,sorted(authorities))
+        if checked_authority is not None and authority not in authorities:
+            invalid('unsupported fact source authority','attributes.source_authority',authority,sorted(authorities))
+    state_text=attributes.get('current_state')
+    source_texts=[text for e in supporting for text in (e.narrative,*e.state_changes)]
+    if set(ids).intersection(source.project.evidence_node_ids):
+        source_texts.append(source.project.current_state)
+    source_texts.extend(d.decision or '' for d in backed.values())
+    metadata_states=[source.evidence_metadata[n]['current_state'] for n in ids
+        if 'current_state' in source.evidence_metadata.get(n,{})]
+    if not background or 'current_state' in attributes and state_text not in (None,''):
+        allowed_states=[*source_texts,*metadata_states]
+        checked_state=checked(_text,'attributes.current_state',state_text,allowed_states)
+        if checked_state is not None and (not (any(state_text in text for text in source_texts) or state_text in metadata_states) or
+            isinstance(authority,str) and authority not in metadata_authorities
+            and authority in backed and backed[authority].decision!=state_text):
+            invalid('unsupported fact current state','attributes.current_state',state_text,allowed_states)
+    return background
+
+
+def _validation_errors(raw, kind, source, entries, cutoff, catalog, *, envelope=None,
+        fragment_prompt=None, fragment_entries=None, reference_errors=()):
+    """Collect errors independently established by the original raw rows.
+
+    Decoding and strict validation below operate on copies. A row whose
+    references cannot decode is never given a guessed or repaired identity.
+    """
+    errors=[]
+    seen=set()
+    def add(error):
+        data=validation_error_data(error)
+        identity=(data['code'],data['field_path'],data['wrong_value_json'])
+        if identity not in seen:
+            seen.add(identity)
+            errors.append(data)
+    def invalid(message,path,value,allowed=None):
+        add(GeneratedOutputValidationError(message.replace(' ','_'),message,path,value,allowed))
+    def checked(predicate,path,value,allowed=None):
+        try: return predicate(value)
+        except ValueError as error:
+            invalid(str(error),path,value,allowed)
+            return None
+    for data in reference_errors:
+        identity=(data['code'],data['field_path'],data['wrong_value_json'])
+        if identity not in seen:
+            seen.add(identity)
+            errors.append(deepcopy(data))
+    if not isinstance(raw,dict) or not isinstance(raw.get('candidates'),list):
+        invalid('invalid candidate payload','candidates',
+            raw.get('candidates') if isinstance(raw,dict) else raw)
+        return errors
+    scope_allowed=_scope_authority(source)
+    if envelope is not None and envelope.get('context_only') and raw['candidates']:
+        invalid('context-only prompt cannot produce Memory candidates','candidates',raw['candidates'],[])
+    try: resolve_memory_references(raw,catalog)
+    except GeneratedOutputValidationError as error:
+        for data in error.reference_errors:
+            identity=(data['code'],data['field_path'],data['wrong_value_json'])
+            if identity not in seen:
+                seen.add(identity)
+                errors.append(deepcopy(data))
+    for index,row in enumerate(raw['candidates']):
+        prefix=f'candidates[{index}]'
+        def path(field): return prefix+('.'+field if field else '')
+        if not isinstance(row,dict):
+            invalid('invalid candidate object',prefix,row)
+            continue
+        try: decoded=resolve_memory_references({'candidates':[row]},catalog)
+        except GeneratedOutputValidationError: decoded=None
+        semantic_row=decoded['candidates'][0] if decoded is not None else row
+        if envelope is not None and 'source_type' in envelope and not envelope.get('context_only'):
+            for field,allowed,message in (
+                    ('evidence_node_ids',set(envelope['evidence_node_ids']),'candidate outside prompt evidence'),
+                    ('source_window_ids',{envelope['window_id']},'candidate outside prompt window')):
+                if field=='source_window_ids' and field not in row: continue
+                value=row.get(field,())
+                local_ids=checked(_strings,path(field),value,sorted(allowed))
+                if local_ids is not None and not set(local_ids)<=allowed:
+                    invalid(message,path(field),value,sorted(allowed))
+        row_entries=entries
+        if entries is None and fragment_prompt is not None:
+            try:
+                row_entries=_response_entries(fragment_prompt,{'candidates':[row]},fragment_entries)
+            except GeneratedOutputValidationError as error:
+                error.field_path=error.field_path.replace('candidates[0]',prefix,1)
+                add(error)
+                row_entries=None
+        evidence=None if row_entries is None else {n for entry in row_entries for n in entry.evidence_node_ids}
+        checked(_text,path('statement'),row.get('statement'))
+        ids=checked(_strings,path('evidence_node_ids'),row.get('evidence_node_ids',()),
+            sorted(evidence) if evidence is not None else None)
+        if evidence is not None and ids is not None and (not ids or not set(ids)<=evidence):
+            invalid('unknown or absent candidate evidence',path('evidence_node_ids'),
+                row.get('evidence_node_ids'),sorted(evidence))
+        for key in ('explicit','outcome_verified'):
+            if key in row and type(row[key]) is not bool:
+                invalid('invalid candidate boolean',path(key),row[key],[False,True])
+        confidence=row.get('confidence',.5)
+        if type(confidence) not in (int,float) or not math.isfinite(confidence) or not 0<=confidence<=1:
+            invalid('invalid candidate confidence',path('confidence'),confidence,[0,1])
+        scope=row.get('scope',{})
+        scope_keys=set(MemoryScope.__dataclass_fields__)
+        if not isinstance(scope,dict) or set(scope)-scope_keys-{'project_refs'}:
+            invalid('invalid candidate scope',path('scope'),scope,sorted(scope_keys))
+        if isinstance(scope,dict):
+            for key in MemoryScope.__dataclass_fields__:
+                if key not in scope: continue
+                values=checked(_strings,path('scope.'+key),scope[key],scope_allowed.get(key))
+                if values is not None and key in scope_allowed and not _within_reference_scope(values,scope_allowed[key]):
+                    invalid('unknown scope ID',path('scope.'+key),scope[key],scope_allowed[key])
+        dates={}
+        for key in ('available_from','valid_from','valid_to'):
+            if key in row and (key!='valid_to' or row[key] is not None):
+                dates[key]=checked(_date,path(key),row[key])
+        if dates.get('valid_from') is not None and dates.get('valid_to') is not None:
+            if dates['valid_to']<dates['valid_from']:
+                invalid('invalid candidate validity range',path('valid_to'),row['valid_to'],
+                    {'at_or_after':dates['valid_from']})
+        for key in ('source_window_ids','decision_thread_ids'):
+            if key in row:
+                checked(_strings,path(key),row[key])
+        # Evidence and windows must be authorized by this exact row's prompt
+        # before computing dates, decisions, or Fact grounding.
+        support_context=None
+        if (evidence is not None and ids and set(ids)<=evidence
+                and (decoded is not None or 'decision_thread_refs' not in row)):
+            supporting,actual_windows=_candidate_support(row_entries,ids)
+            windows=checked(_strings,path('source_window_ids'),
+                row.get('source_window_ids',actual_windows),list(actual_windows))
+            if windows is not None:
+                if not windows or not set(windows)<=set(actual_windows):
+                    invalid('unknown or unsupported candidate window',path('source_window_ids'),
+                        row.get('source_window_ids'),list(actual_windows))
+                else:
+                    supporting=tuple(entry for entry in supporting if entry.window_id in windows)
+                    supported_nodes={n for entry in supporting for n in entry.evidence_node_ids}
+                    if not set(ids)<=supported_nodes:
+                        invalid('unbacked candidate evidence',path('evidence_node_ids'),
+                            row.get('evidence_node_ids'),sorted(supported_nodes))
+                    else:
+                        backed=_backed_decisions(source,ids,windows)
+                        decisions=checked(_strings,path('decision_thread_ids'),
+                            semantic_row.get('decision_thread_ids',()))
+                        if decisions is not None:
+                            if not _within_reference_scope(decisions,backed):
+                                invalid('unknown or unsupported candidate decision',
+                                    path('decision_thread_ids'),semantic_row.get('decision_thread_ids'),sorted(backed))
+                            else:
+                                support_context=(supporting,windows,backed,decisions)
+                                available=max(source.project.available_from,
+                                    *(entry.end_date for entry in supporting),
+                                    *(entry.available_from for entry in supporting),
+                                    *(backed[decision].available_from for decision in decisions))
+                                if dates.get('available_from') is not None and dates['available_from']!=available:
+                                    invalid('model cannot assign availability',path('available_from'),
+                                        row['available_from'],[available])
+                                valid_from=dates.get('valid_from')
+                                if valid_from is not None and valid_from>available:
+                                    invalid('future candidate validity',path('valid_from'),valid_from,
+                                        {'at_or_before':available})
+        attributes=row.get('attributes',{})
+        if not isinstance(attributes,dict):
+            invalid('invalid candidate attributes',path('attributes'),attributes)
+        elif kind==MemoryKind.PROCEDURE:
+            for key in ('preconditions','steps','checks','exceptions'):
+                values=checked(_strings,path('attributes.'+key),attributes.get(key,()))
+                if values == ():
+                    invalid('procedure attribute required',path('attributes.'+key),attributes.get(key))
+        elif kind==MemoryKind.EXPERIENCE:
+            for key in ('context','action','outcome','lesson'):
+                checked(_text,path('attributes.'+key),attributes.get(key))
+            values=checked(_strings,path('attributes.transfer_conditions'),
+                attributes.get('transfer_conditions',()))
+            if values == ():
+                invalid('experience transfer conditions required',
+                    path('attributes.transfer_conditions'),attributes.get('transfer_conditions'))
+        elif kind==MemoryKind.FACT:
+            effect=attributes.get('task_effect')
+            if isinstance(effect,str) and effect in {'state','constraint','responsibility','decision'} and 'effective_time' in attributes:
+                checked(_date,path('attributes.effective_time'),attributes['effective_time'])
+        if (kind==MemoryKind.FACT and support_context is not None and isinstance(attributes,dict)
+                and (decoded is not None or 'source_authority_ref' not in attributes)
+                and isinstance(attributes.get('task_effect'),(str,type(None)))):
+            supporting,windows,backed,decisions=support_context
+            def fact_invalid(message,field,value,allowed=None):
+                error=GeneratedOutputValidationError(message.replace(' ','_'),message,
+                    'candidates[0].'+field,value,allowed)
+                _wire_reference_error(error,{'candidates':[row]},catalog)
+                error.field_path=error.field_path.replace('candidates[0]',prefix,1)
+                add(error)
+            def fact_checked(predicate,field,value,allowed=None):
+                try: return predicate(value)
+                except ValueError as error:
+                    fact_invalid(str(error),field,value,allowed)
+                    return None
+            fact_attributes=semantic_row.get('attributes',{})
+            background=_check_fact_grounding(fact_attributes,source,supporting,ids,backed,
+                fact_invalid,fact_checked)
+            if not background:
+                effective=checked(_date,path('attributes.effective_time'),attributes.get('effective_time'))
+                if effective is not None:
+                    available=max(source.project.available_from,
+                        *(entry.end_date for entry in supporting),
+                        *(entry.available_from for entry in supporting),
+                        *(backed[decision].available_from for decision in decisions))
+                    if effective>available:
+                        invalid('future fact effective time',path('attributes.effective_time'),effective,
+                            {'at_or_before':available})
+                    known_dates={value for entry in supporting for value in (entry.start_date,entry.end_date)}
+                    known_dates.update(decision.valid_from for decision in backed.values())
+                    known_dates.update(source.evidence_metadata[n]['effective_time'] for n in ids
+                        if 'effective_time' in source.evidence_metadata.get(n,{}))
+                    if effective not in known_dates:
+                        invalid('ungrounded fact effective time',path('attributes.effective_time'),effective,
+                            sorted(known_dates))
+                    if dates.get('valid_to') is not None and dates['valid_to']<effective:
+                        invalid('fact validity precedes effective time',path('valid_to'),row['valid_to'],
+                            {'at_or_after':effective})
+        # The original decoder enforces wire conflicts and types. Only rows
+        # which decode exactly can reach the full semantic validator.
+        if row_entries is None or decoded is None: continue
+        try:
+            validate_candidates(decoded,kind,source,row_entries,cutoff)
+        except GeneratedOutputValidationError as error:
+            _wire_reference_error(error,{'candidates':[row]},catalog)
+            error.field_path=error.field_path.replace('candidates[0]',prefix,1)
+            add(error)
+    return errors
+
+
+def validate_candidates(payload, kind, source, entries, cutoff, *, excluded_rows=None):
+    payload=deepcopy(payload)
     def fail(message,field,value,allowed=None):
         raise GeneratedOutputValidationError(message.replace(' ','_'),message,field,value,allowed)
     if not isinstance(payload,dict) or not isinstance(payload.get('candidates'),list):
@@ -384,23 +629,12 @@ def validate_candidates(payload, kind, source, entries, cutoff):
             source.evidence_metadata.get(n,{}).get('outcome_verified') is True for n in ids)
         state='eligible'
         if kind==MemoryKind.FACT:
-            effect=attributes.get('task_effect')
-            if effect not in {'state','constraint','responsibility','decision'}: continue
-            authority=attributes.get('source_authority')
-            grounded=any(source.evidence_metadata.get(n,{}).get('source_authority')==authority and authority
-                and source.evidence_metadata.get(n,{}).get('task_effect')==effect for n in ids)
-            grounded=grounded or any(d.status in {'decided','implemented','revised'} and d.decision
-                and authority==d.decision_id and d.decision==attributes.get('current_state')
-                for d in backed.values())
-            if not grounded: continue
-            checked(_text,'attributes.source_authority',authority); checked(_text,'attributes.current_state',attributes.get('current_state'))
-            state_text=attributes['current_state']
-            source_texts=[text for e in supporting for text in (e.narrative,*e.state_changes)]
-            if set(ids).intersection(source.project.evidence_node_ids):
-                source_texts.append(source.project.current_state)
-            source_texts.extend(d.decision or '' for d in backed.values())
-            if not any(state_text in text for text in source_texts) and not any(
-                source.evidence_metadata.get(n,{}).get('current_state')==state_text for n in ids): continue
+            background=_check_fact_grounding(attributes,source,supporting,ids,backed,invalid,checked)
+            if background:
+                if excluded_rows is not None:
+                    excluded_rows.append({'index':index,'field_path':prefix+'.attributes.task_effect',
+                        'reason':'non_task_fact_background'})
+                continue
             effective=checked(_date,'attributes.effective_time',attributes.get('effective_time'))
             if effective>available: invalid('future fact effective time','attributes.effective_time',effective,{'at_or_before':available})
             known_dates={v for e in supporting for v in (e.start_date,e.end_date)}
@@ -473,8 +707,11 @@ class GeneratedMemoryBuilder:
     def cache_signature(self):
         signature=getattr(self.generator,'cache_signature',None)
         if callable(signature): signature=signature()
-        return {'generator':signature,'recovery_policy':MEMORY_RECOVERY_POLICY,'input_reserve':INPUT_RESERVE,
-            'reference_contract':MEMORY_REFERENCE_CONTRACT_VERSION}
+        result={'generator':signature,'recovery_policy':MEMORY_RECOVERY_POLICY,'input_reserve':INPUT_RESERVE,
+            'reference_contract':MEMORY_REFERENCE_CONTRACT_VERSION,
+            'validation_feedback_contract':MEMORY_VALIDATION_FEEDBACK_CONTRACT_VERSION}
+        if self.kind==MemoryKind.FACT: result['grounding_contract']='strict-fact-authority-state-v2'
+        return result
 
     @contextmanager
     def validation_diagnostics(self,root):
@@ -490,19 +727,42 @@ class GeneratedMemoryBuilder:
             if not entries: continue
             rows={}
             for prompt in _bounded_prompts(self.kind,source,entries,self.max_input_chars-len(MEMORY_SYSTEMS[self.kind])-INPUT_RESERVE):
-                catalog=json.loads(prompt)['memory_reference_catalog']
+                request_envelope=json.loads(prompt)
+                catalog=request_envelope['memory_reference_catalog']
+                excluded_rows=[]
                 # Validate each fragment response before combining; invalid rows never disappear in deduplication.
                 def validate(response):
-                    local_entries=_response_entries(prompt,response,entries)
-                    decoded=resolve_memory_references(response,catalog)
-                    try: return validate_candidates(decoded,self.kind,source,local_entries,cutoff)
+                    excluded_rows.clear()
+                    try: local_entries=_response_entries(prompt,response,entries)
+                    except GeneratedOutputValidationError as error:
+                        error.validation_errors=_validation_errors(response,self.kind,source,None,cutoff,catalog,
+                            envelope=request_envelope,fragment_prompt=prompt,fragment_entries=entries)
+                        raise
+                    try: decoded=resolve_memory_references(response,catalog)
+                    except GeneratedOutputValidationError as error:
+                        error.validation_errors=_validation_errors(response,self.kind,source,local_entries,cutoff,
+                            catalog,envelope=request_envelope,reference_errors=error.reference_errors)
+                        raise
+                    try: return validate_candidates(decoded,self.kind,source,local_entries,cutoff,
+                        excluded_rows=excluded_rows)
                     except GeneratedOutputValidationError as error:
                         error.reference_errors=_reference_errors(decoded,source,local_entries,
                             raw=response,catalog=catalog)
                         _wire_reference_error(error,response,catalog)
+                        error.validation_errors=_validation_errors(response,self.kind,source,local_entries,cutoff,
+                            catalog,envelope=request_envelope,reference_errors=error.reference_errors)
                         raise
+                def observe(original,response,result,attempt,context):
+                    if not excluded_rows: return None
+                    exclusions=[{**item,'row':deepcopy(response['candidates'][item['index']])}
+                        for item in excluded_rows]
+                    recorder=getattr(self._record_failure,'__self__',None)
+                    if isinstance(recorder,FailureRecorder):
+                        recorder.excluded(original,response,exclusions,context,attempt)
+                    return {'excluded_rows':exclusions}
                 candidates=validated_response(self.generator,MEMORY_SYSTEMS[self.kind],prompt,validate,
-                    self._record_failure,build_feedback,self.max_input_chars,stage='memory',kind=str(self.kind))
+                    self._record_failure,build_feedback,self.max_input_chars,stage='memory',kind=str(self.kind),
+                    observe_success=observe if self.kind==MemoryKind.FACT else None)
                 for candidate in candidates:
                     row={key:getattr(candidate,key) for key in ('statement','explicit',
                         'outcome_verified','confidence','valid_from','valid_to')}

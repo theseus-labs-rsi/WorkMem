@@ -58,7 +58,7 @@ class ContextPackage:
 
 
 def build_unified_package(*, profile, plan, lane_matches, coverage, reference_time,
-                          max_chars, raw_result=None, graph=None, query=''):
+                          max_chars, raw_result=None, graph=None, query='', task_context=None):
     """Bound the complete serialization; omitted objects remain drillable.
 
     Reject budgets that cannot represent the mandatory provenance envelope.
@@ -71,6 +71,8 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
         'evidence':[],'uncertainties':[], 'continuation':{'tool':'query_workspace','query':query,'reference_time':reference_time,
         'start_date':profile.start_date,'end_date':profile.end_date,
             'memory_kinds':list(profile.requested_memory_kinds)},'truncated':False}
+    if task_context is not None:
+        payload['continuation']['task_context'] = json.loads(_json(dict(task_context)))
     candidate_lanes=[lane for lane in lane_matches if lane.startswith('candidate:')]
     if candidate_lanes: payload['candidates']=[]
     def fits(): return len(_json(payload))<=max_chars

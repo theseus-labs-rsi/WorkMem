@@ -15,6 +15,7 @@ INPUT_RESERVE=1100
 RECOVERY_POLICY='evolution-validation-retry-v4-generated-json'
 MEMORY_RECOVERY_POLICY='memory-validation-retry-v5-reference-feedback'
 REPLAY_RECOVERY_POLICY='replay-validation-retry-v3-generated-json'
+RECONCILIATION_DIAGNOSTIC_POLICY='reconciliation-strict-generation-v1'
 _FIELDS={
     'unknown evidence outside response prompt':'evidence_node_ids',
     'unknown evidence':'evidence_node_ids','evidence required':'evidence_node_ids',
@@ -55,7 +56,8 @@ class RecoveryInputBudgetError(ValueError):
         self.actual_chars=actual; self.allowed_chars=allowed
 
 def recovery_policy(stage):
-    return {'memory':MEMORY_RECOVERY_POLICY,'replay':REPLAY_RECOVERY_POLICY}.get(stage,RECOVERY_POLICY)
+    return {'memory':MEMORY_RECOVERY_POLICY,'replay':REPLAY_RECOVERY_POLICY,
+        'reconciliation':RECONCILIATION_DIAGNOSTIC_POLICY}.get(stage,RECOVERY_POLICY)
 
 @contextmanager
 def row_validation(kind,index,row):
@@ -134,7 +136,8 @@ def _correction_request(original,failed,error,feedback_builder,stage,system,max_
     return request
 
 def validated_response(generator,system,prompt,validate,record_failure,build_feedback,max_chars,
-                       *,stage='evolution',kind=None,request_context=None,admit_generation=None):
+                       *,stage='evolution',kind=None,request_context=None,admit_generation=None,
+                       observe_success=None):
     max_chars=input_char_limit(generator,max_chars)
     check_input_chars(system,prompt,max_chars)
     original=json.loads(prompt)
@@ -179,6 +182,13 @@ def validated_response(generator,system,prompt,validate,record_failure,build_fee
             raise
         else:
             recorder=getattr(record_failure,'__self__',None)
+            if observe_success is not None:
+                try:
+                    observation=observe_success(original,deepcopy(response),result,attempt,context)
+                    if observation: context={**context,**observation}
+                except Exception as failure:
+                    failure._diagnostic_recorded=True
+                    raise
             if attempt==2 and isinstance(recorder,FailureRecorder):
                 try: recorder.outcome(context,attempt)
                 except Exception as failure:
@@ -361,6 +371,11 @@ class FailureRecorder:
 
     def outcome(self,context,attempt):
         self._append({'schema':2,'event':'recovered','attempt':attempt,**context,
+            'policy':recovery_policy(context['stage'])})
+
+    def excluded(self,envelope,response,excluded_rows,context,attempt):
+        self._append({'schema':2,'event':'excluded','attempt':attempt,**context,
+            'source':envelope,'response':response,'excluded_rows':excluded_rows,
             'policy':recovery_policy(context['stage'])})
 
     def _append(self,record):
