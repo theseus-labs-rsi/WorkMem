@@ -442,7 +442,7 @@ def _validation_errors(raw, kind, source, entries, cutoff, catalog, *, envelope=
         scope=row.get('scope',{})
         scope_keys=set(MemoryScope.__dataclass_fields__)
         if not isinstance(scope,dict) or set(scope)-scope_keys-{'project_refs'}:
-            invalid('invalid candidate scope',path('scope'),scope,sorted(scope_keys))
+            invalid('invalid candidate scope',path('scope'),scope,sorted(scope_keys | {'project_refs'}))
         if isinstance(scope,dict):
             for key in MemoryScope.__dataclass_fields__:
                 if key not in scope: continue
@@ -709,7 +709,8 @@ class GeneratedMemoryBuilder:
         if callable(signature): signature=signature()
         result={'generator':signature,'recovery_policy':MEMORY_RECOVERY_POLICY,'input_reserve':INPUT_RESERVE,
             'reference_contract':MEMORY_REFERENCE_CONTRACT_VERSION,
-            'validation_feedback_contract':MEMORY_VALIDATION_FEEDBACK_CONTRACT_VERSION}
+            'validation_feedback_contract':MEMORY_VALIDATION_FEEDBACK_CONTRACT_VERSION,
+            'scope_recovery_contract':'memory-scope-reference-guidance-v1'}
         if self.kind==MemoryKind.FACT:
             result['grounding_contract']='strict-fact-authority-state-v2'
             result['authority_recovery_contract']='fact-no-authority-guidance-v1'
@@ -718,6 +719,22 @@ class GeneratedMemoryBuilder:
 
     def _validation_feedback(self,error):
         feedback=build_feedback(error)
+        if any(
+                (item.get('code')=='invalid_candidate_scope'
+                    and item.get('field_path','').endswith('.scope'))
+                or (item.get('code')=='conflicting_memory_reference_fields'
+                    and item.get('field_path','').endswith(
+                        ('.scope.project_refs','.scope.project_ids')))
+                for item in feedback.get('validation_errors',[])):
+            feedback['scope_reference_guidance'] = (
+                'Repair scope using only this request. scope.project_refs selects keys of '
+                'memory_reference_catalog.projects; omit scope.project_ids when using refs, even empty. '
+                'Legacy scope.project_ids uses exact catalog values, never guessed or historical IDs. '
+                'Keep the original applicable scope; do not empty it merely to bypass errors. '
+                'decision_thread_refs/decision_thread_ids belong at candidate top level, not inside scope, '
+                'and require candidate evidence/window support. Empty project scope is legal only '
+                'when originally global. Repair all rows and errors; preserve statements and evidence. '
+                'All strict validation still applies.')
         if self.kind==MemoryKind.FACT:
             for item in feedback.get('validation_errors',[]):
                 if (item.get('code') in {'unsupported_fact_source_authority','nonempty_memory_text_required'}
