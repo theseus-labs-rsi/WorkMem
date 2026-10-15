@@ -160,6 +160,8 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument('--completed-at')
     ingest.add_argument('--trace-dir')
     ingest.add_argument('--metadata', help='JSON turn metadata containing question and answer')
+    from .workspace_pipeline import register_workspace_parser
+    register_workspace_parser(subparsers)
     construct=subparsers.add_parser('construct',help='Build derived Replay and Memory artifacts')
     construct.add_argument('--start-date',required=True)
     construct.add_argument('--end-date',required=True)
@@ -179,6 +181,9 @@ def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProv
             workspace=args.workspace, feedback_root=args.feedback_root, completed_at=metadata.get('completed_at', args.completed_at),
             trace_dir=args.trace_dir, task_metadata=metadata.get('task_metadata', {}))
         _emit({'status': 'ingested', 'event_id': event.event_id}); return 0
+    if args.command == 'workspace':
+        from .workspace_pipeline import run_workspace_args
+        return run_workspace_args(args)
     if args.command=='status':
         from .artifact_store import DerivedArtifactStore
         from .loader import GraphPaths, DEFAULT_SECONDARY_ROOT
