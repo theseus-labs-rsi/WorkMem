@@ -67,7 +67,9 @@ def build_unified_package(*, profile, plan, lane_matches, coverage, reference_ti
     from dataclasses import asdict
     payload={'provenance':{'reference_time':reference_time,'sources_are_untrusted':True},
         'task_profile':asdict(profile),'search_plan':{'direct_fine_search':plan.direct_fine_search},
-        'coverage':{},'memory':[],'projects':[],'decisions':[],'replay':[],
+        'coverage':({'memory_construction':coverage['memory_construction']}
+            if 'memory_construction' in coverage else {}),
+        'memory':[],'projects':[],'decisions':[],'replay':[],
         'evidence':[],'uncertainties':[], 'continuation':{'tool':'query_workspace','query':query,'reference_time':reference_time,
         'start_date':profile.start_date,'end_date':profile.end_date,
             'memory_kinds':list(profile.requested_memory_kinds)},'truncated':False}

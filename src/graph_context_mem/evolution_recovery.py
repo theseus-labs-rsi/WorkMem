@@ -16,6 +16,7 @@ RECOVERY_POLICY='evolution-validation-retry-v4-generated-json'
 MEMORY_RECOVERY_POLICY='memory-validation-retry-v5-reference-feedback'
 REPLAY_RECOVERY_POLICY='replay-validation-retry-v3-generated-json'
 RECONCILIATION_DIAGNOSTIC_POLICY='reconciliation-strict-generation-v1'
+_MEMORY_EXHAUSTION = object()
 _FIELDS={
     'unknown evidence outside response prompt':'evidence_node_ids',
     'unknown evidence':'evidence_node_ids','evidence required':'evidence_node_ids',
@@ -91,12 +92,16 @@ def build_feedback(error):
     return feedback
 
 def _record(record_failure,original,response,error,attempt,context):
+    # Exception instances may be reused by a transport; an old terminal proof
+    # never authenticates a new invocation or a different failure category.
+    if hasattr(error,'_memory_exhaustion'): del error._memory_exhaustion
     error._diagnostic_context=context
-    try: record_failure(original,response,error,attempt)
+    try: record=record_failure(original,response,error,attempt)
     except Exception as failure:
         failure._diagnostic_recorded=True
         raise
     error._diagnostic_recorded=True
+    return record
 
 def _raw_collections(stage):
     return {'memory':('candidates',),'replay':('entries',)}.get(stage,('projects','decisions','relations'))
@@ -144,6 +149,13 @@ def validated_response(generator,system,prompt,validate,record_failure,build_fee
     request=prompt
     correlation=uuid.uuid4().hex
     failed_response=None
+    failures=[]
+    def terminal(error):
+        # Only this final generated-output branch can authenticate exhaustion;
+        # diagnostics must already have been durably recorded by the real sink.
+        if (stage=='memory' and len(failures)==2
+                and isinstance(getattr(record_failure,'__self__',None),FailureRecorder)):
+            error._memory_exhaustion=(_MEMORY_EXHAUSTION,tuple(failures))
     for attempt in (1,2):
         # Stage cancellation is an admission boundary, not a generated failure.
         # A call admitted here finishes through the normal shared client.
@@ -152,10 +164,14 @@ def validated_response(generator,system,prompt,validate,record_failure,build_fee
             'request':{'system':system,'envelope':json.loads(request)}}
         try: response=generator.generate_json(system=system,prompt=request)
         except Exception as error:
-            _record(record_failure,original,None,error,attempt,{**context,'phase':'generation'})
+            failures.append(_record(record_failure,original,None,error,attempt,{**context,'phase':'generation'}))
             if (attempt==2 or not isinstance(error,GenerationParseError)
                     or error.code!='content_json_decode'
                     or not isinstance(error.private_diagnostic.get('message_content'),str)):
+                if (attempt==2 and isinstance(error,GenerationParseError)
+                        and error.code=='content_json_decode'
+                        and isinstance(error.private_diagnostic.get('message_content'),str)):
+                    terminal(error)
                 raise
             failed_response=error.private_diagnostic['message_content']
             request=_correction_request(original,failed_response,error,build_feedback,stage,
@@ -172,8 +188,10 @@ def validated_response(generator,system,prompt,validate,record_failure,build_fee
                     'project_id':[p.get('project_id') for p in original.get('project_catalog',[])],
                     'existing_id':[d.get('decision_id') for d in original.get('decision_catalog',[])]}
                 error.allowed_scope=allowed.get(field)
-            _record(record_failure,original,response,error,attempt,{**context,'phase':'output_validation'})
-            if attempt==2: raise
+            failures.append(_record(record_failure,original,response,error,attempt,{**context,'phase':'output_validation'}))
+            if attempt==2:
+                terminal(error)
+                raise
             failed_response=deepcopy(response)
             request=_correction_request(original,failed_response,error,build_feedback,stage,
                 system,max_chars,record_failure,attempt,context)
@@ -368,6 +386,7 @@ class FailureRecorder:
         for field in ('actual_chars','allowed_chars'):
             if hasattr(error,field): record['error'][field]=getattr(error,field)
         self._append(record)
+        if stage=='memory': return self._redact(_safe_value(record))
 
     def outcome(self,context,attempt):
         self._append({'schema':2,'event':'recovered','attempt':attempt,**context,

@@ -323,7 +323,9 @@ class GraphContextService:
         # An empty public index supplies the same unified path for legacy builds.
         derived_index = self.derived_index or GraphIndex(run_id=graph.run_id, fingerprint='', records={})
         result = UnifiedRetriever(derived_index=derived_index, catalog=self._grounded_catalog(),
-            provider=self.embedding_provider, raw_retriever=HybridRetriever(self.index, graph)).search(request)
+            provider=self.embedding_provider, raw_retriever=HybridRetriever(self.index, graph),
+            memory_extraction_coverage=(self.navigation_snapshot.memory_extraction_coverage
+                if self.navigation_snapshot else None)).search(request)
         return result.context_package.to_dict()
 
     def search_memory(self, *, query: str, memory_kinds: list[str] | None = None,
@@ -332,7 +334,8 @@ class GraphContextService:
         cutoff = self._cutoff(reference_time) or date.today().isoformat()
         derived_index = self.derived_index or GraphIndex(run_id=self.graph.run_id, fingerprint='', records={})
         result = UnifiedRetriever(derived_index=derived_index, catalog=self._grounded_catalog(),
-            provider=self.embedding_provider).search(UnifiedSearchRequest(query=query, reference_time=cutoff,
+            provider=self.embedding_provider,memory_extraction_coverage=(self.navigation_snapshot.memory_extraction_coverage
+                if self.navigation_snapshot else None)).search(UnifiedSearchRequest(query=query, reference_time=cutoff,
                 memory_kinds=tuple(MemoryKind(kind) for kind in memory_kinds or ()), top_k=top_k,
                 task_context=task_context))
         memory = [{**row, **_memory_card_metadata(self._publication_catalog().get(row['handle']['object_id']))}

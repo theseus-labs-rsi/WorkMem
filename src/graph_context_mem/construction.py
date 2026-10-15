@@ -18,6 +18,11 @@ from .memory.base import MemoryBuilderInput, CANDIDATE_CONTRACT_VERSION
 from .memory.models import MemoryCandidate, ReconcileState
 from .memory.reconciler import current_view
 from .memory.store import MemoryStore
+from .memory.quarantine import (COVERAGE_PATH, coverage_row, is_exhausted_memory_output,
+    record_verified_quarantine, reuse_verified_quarantine, memory_construction_summary,
+    has_quarantine_receipt, inherit_verified_quarantine, verify_quarantine_receipt)
+from .evolution_recovery import GeneratedOutputValidationError
+from .generation import GenerationParseError
 from .prompts import PROMPT_VERSION, MEMORY_SYSTEMS, EVOLUTION_SYSTEM
 from .replay_builder import _digest, _atomic, ReplayStageCancellation
 from .replay_references import LOWER_REPLAY_POLICY, select_lower_replay, reference_provenance
@@ -193,6 +198,11 @@ class ConstructionPipeline:
         input_identity=_digest([start_date,end_date,self.graph_fingerprint,source_fingerprints,signatures,overlay_fingerprint,LOWER_REPLAY_POLICY,DOWNSTREAM_CHECKPOINT_POLICY])
         identity=input_identity
         parent=self.store.load_current_manifest()
+        policy_parent=bool(parent and ('memory_extraction_coverage' in parent.files or
+            'memory_extraction' in parent.provenance))
+        if policy_parent and ('memory_extraction_coverage' not in parent.files or
+                'memory_extraction' not in parent.provenance):
+            raise ValueError('Published Memory extraction coverage contract is incomplete')
         old_signatures=parent.provenance.get('signatures',{}) if parent else {}
         evolution_changed=bool(parent and (old_signatures.get('evolution')!=signatures['evolution'] or old_signatures.get('prompts',[None,None])[1]!=EVOLUTION_SYSTEM))
         memory_changed=bool(parent and (old_signatures.get('candidate_contract')!=CANDIDATE_CONTRACT_VERSION or old_signatures.get('memory')!=signatures['memory'] or old_signatures.get('prompts',[None,None,None])[2]!=MEMORY_SYSTEMS))
@@ -208,6 +218,28 @@ class ConstructionPipeline:
             if (parent.provenance.get('replay_reference_dependencies')==expected
                     and parent.provenance.get('construction_result_fingerprint')==results
                     and parent.provenance.get('construction_fingerprint')==_digest([input_identity,expected,results])):
+                if 'memory_extraction_coverage' in parent.files:
+                    coverage=self.store.read_jsonl(previous,parent.files['memory_extraction_coverage'])
+                    if memory_construction_summary(coverage)!=parent.provenance.get('memory_extraction'):
+                        raise ValueError('Published Memory extraction coverage mismatch')
+                    expected={str(b.kind) for b in self.memory_builders if hasattr(b,'kind')}
+                    if expected:
+                        checkpoints={path.stem:path for path in (previous/'checkpoints/memory').glob('*.jsonl')
+                            if not path.name.endswith('.coverage.jsonl')}
+                        if {row['checkpoint_key'] for row in coverage}!=set(checkpoints):
+                            raise ValueError('Published Memory extraction coverage groups are incomplete')
+                        for key in checkpoints:
+                            group=[row for row in coverage if row['checkpoint_key']==key]
+                            recorded=self.store.read_jsonl(previous,'checkpoints/memory/'+key+'.coverage.jsonl')
+                            output=self._rows(previous,'checkpoints/memory/'+key+'.jsonl',MemoryCandidate)
+                            if (len(group)!=len(expected) or {row['kind'] for row in group}!=expected
+                                    or sorted(group,key=lambda row:row['kind'])!=sorted(recorded,key=lambda row:row['kind'])
+                                    or any(row['candidate_count']!=sum(str(c.kind)==row['kind'] for c in output) for row in group)):
+                                raise ValueError('Published Memory extraction coverage checkpoint mismatch')
+                    for row in coverage:
+                        if row['status']=='quarantined':
+                            verify_quarantine_receipt(previous,row['checkpoint_key'],row['kind'],
+                                source_input_digest=row['input_digest'])
                 return parent
         build_id,build=self._construction_build(input_identity,parent,force)
         old_fingerprints=parent.provenance.get('window_fingerprints',{}) if parent else {}
@@ -221,6 +253,10 @@ class ConstructionPipeline:
         for row in old_replay:
             if row.entry_id not in old_latest or row.version>old_latest[row.entry_id].version: old_latest[row.entry_id]=row
         try:
+            private=build/'private'
+            private.mkdir(mode=0o700,exist_ok=True)
+            if private.is_symlink(): raise OSError('Private construction path cannot be a symlink')
+            os.chmod(private,0o700)
             if previous and not force and (previous/'replay-cache').exists():
                 shutil.copytree(previous/'replay-cache',build/'replay-cache',dirs_exist_ok=True)
             self._progress(build_id,STAGES[0],len(windows),len(windows))
@@ -349,14 +385,25 @@ class ConstructionPipeline:
                 project_hit=bool(set(c.scope.project_ids)&affected_projects) or any(p.project_id in affected_projects and set(p.evidence_node_ids)&set(c.evidence_node_ids) for p in old_projects)
                 return bool(set(c.source_window_ids)&structural or set(c.evidence_node_ids)&affected_nodes) or project_hit and c.available_from>=cutoff
             candidates=[c for c in old_candidates if not invalid_candidate(c)]
+            # A legacy manifest proves no per-job outcomes. On an incremental
+            # publication, account its Memory jobs once under the current policy.
+            # Replace their proposals together; never retain old proposals beside
+            # regenerated or quarantined replacements. Upstream reuse is unchanged.
+            if previous and not policy_parent: candidates=[]
             groups={}
+            # Retain unchanged historical extraction accounting with the same
+            # candidate invalidation boundary; no private diagnostic is public.
+            coverage=[]
+            if previous and 'memory_extraction_coverage' in parent.files:
+                prior_coverage=self.store.read_jsonl(previous,parent.files['memory_extraction_coverage'])
+                if memory_construction_summary(prior_coverage)!=parent.provenance['memory_extraction']:
+                    raise ValueError('Published Memory extraction coverage mismatch')
+            else: prior_coverage=[]
             for e in chronological:
                 for p in _latest(state.project_versions,'project_id',e.end_date).values():
                     if set(p.evidence_node_ids)&set(e.evidence_node_ids): groups.setdefault((p.project_id,e.granularity,e.end_date),[]).append(e)
             self._progress(build_id,STAGES[3],0,len(groups))
             for i,((project_id,kind,day),entries) in enumerate(sorted(groups.items(),key=lambda x:(x[0][2],str(x[0][1]),x[0][0]))):
-                if previous and project_id not in affected_projects: continue
-                if previous and day<cutoff and all(e.window_id not in changed for e in entries): continue
                 project=_latest(state.project_versions,'project_id',day)[project_id]
                 decisions=tuple(d for d in _latest(state.decision_versions,'decision_id',day).values() if d.project_id==project_id)
                 eligible=_project_replay_history(chronological,project,decisions,day)
@@ -367,16 +414,93 @@ class ConstructionPipeline:
                 source=MemoryBuilderInput(project,decisions,eligible,tuple(sorted(evidence)),metadata,(),day,kind,targets)
                 dependency=self.candidate_checkpoint_key(source)
                 path='checkpoints/memory/'+dependency+'.jsonl'
-                if (build/path).exists(): candidates.extend(self._rows(build,path,MemoryCandidate)); continue
+                coverage_path='checkpoints/memory/'+dependency+'.coverage.jsonl'
+                def verify_group_coverage(group_coverage, rows):
+                    expected={str(b.kind) for b in self.memory_builders if hasattr(b,'kind')}
+                    if ({r['kind'] for r in group_coverage}!=expected or len(group_coverage)!=len(expected)):
+                        raise ValueError('Memory group coverage is incomplete')
+                    for row in group_coverage:
+                        expected_row=coverage_row(source,dependency,row['kind'],row['status'],
+                            sum(str(c.kind)==row['kind'] for c in rows))
+                        if row!=expected_row: raise ValueError('Memory group coverage dependency/count mismatch')
+                    memory_construction_summary(group_coverage)
+                if policy_parent and (project_id not in affected_projects or
+                        day<cutoff and all(e.window_id not in changed for e in entries)):
+                    inherited=[row for row in prior_coverage if row['checkpoint_key']==dependency]
+                    if not (previous/path).exists():
+                        raise ValueError('Inherited Memory coverage has no candidate checkpoint')
+                    inherited_candidates=self._rows(previous,path,MemoryCandidate)
+                    verify_group_coverage(inherited,inherited_candidates)
+                    retained_by_id={c.candidate_id:c for c in candidates}
+                    if any(retained_by_id.get(c.candidate_id)!=c for c in inherited_candidates):
+                        raise ValueError('Inherited Memory coverage candidates differ from retained output')
+                    for row in inherited:
+                        if row['status']=='quarantined':
+                            builder=next(b for b in self.memory_builders if str(getattr(b,'kind',None))==row['kind'])
+                            inherit_verified_quarantine(previous,build,dependency,builder,source)
+                    self.store.write_jsonl(build,path,inherited_candidates)
+                    self.store.write_jsonl(build,coverage_path,inherited)
+                    coverage.extend(inherited)
+                    continue
+                existing=self._rows(build,path,MemoryCandidate) if (build/path).exists() else None
+                if existing is not None:
+                    if (build/coverage_path).exists():
+                        group_coverage=self.store.read_jsonl(build,coverage_path)
+                        verify_group_coverage(group_coverage,existing)
+                        for row in group_coverage:
+                            builder=next(b for b in self.memory_builders if str(getattr(b,'kind',None))==row['kind'])
+                            if row['status']=='quarantined' and not reuse_verified_quarantine(build,dependency,builder,source):
+                                raise ValueError('Memory quarantine checkpoint has no verified receipt')
+                    else:
+                        if any(has_quarantine_receipt(build,dependency,b.kind) or
+                                (build/('checkpoints/memory-jobs/'+dependency+'-'+str(b.kind)+'.jsonl.coverage.jsonl')).exists()
+                                for b in self.memory_builders if hasattr(b,'kind')):
+                            raise ValueError('Memory group coverage is missing from a policy checkpoint')
+                        # Existing strict completed group checkpoints necessarily
+                        # contain only successes; empty output is still success.
+                        group_coverage=[coverage_row(source,dependency,b.kind,'succeeded',
+                            sum(c.kind==b.kind for c in existing)) for b in self.memory_builders if hasattr(b,'kind')]
+                        self.store.write_jsonl(build,coverage_path,group_coverage)
+                    memory_construction_summary(group_coverage)
+                    coverage.extend(group_coverage); candidates.extend(existing); continue
                 memory_rows=[]
+                group_coverage=[]
                 for builder in self.memory_builders:
-                    diagnostics=getattr(builder,'validation_diagnostics',None)
-                    with diagnostics(build/'private'/'memory-validation') if diagnostics else nullcontext():
-                        memory_rows.extend(builder.build(source))
+                    job_kind=getattr(builder,'kind',None)
+                    job_path='checkpoints/memory-jobs/'+dependency+'-'+str(job_kind)+'.jsonl'
+                    metadata_path=job_path+'.coverage.jsonl'
+                    if job_kind is not None and (build/metadata_path).exists():
+                        job_coverage=self.store.read_jsonl(build,metadata_path)
+                        rows=self._rows(build,job_path,MemoryCandidate)
+                        if len(job_coverage)!=1 or job_coverage[0]!=coverage_row(source,dependency,job_kind,'succeeded',len(rows)):
+                            raise ValueError('Memory job checkpoint dependency mismatch')
+                        status='succeeded'
+                    elif job_kind is not None and reuse_verified_quarantine(build,dependency,builder,source):
+                        rows=(); status='quarantined'
+                    else:
+                        diagnostics=getattr(builder,'validation_diagnostics',None)
+                        try:
+                            with diagnostics(build/'private'/'memory-validation') if diagnostics else nullcontext():
+                                rows=tuple(builder.build(source))
+                        except (GeneratedOutputValidationError,GenerationParseError) as error:
+                            if not is_exhausted_memory_output(error): raise
+                            record_verified_quarantine(error,source,dependency,builder,build=build)
+                            rows=(); status='quarantined'
+                        else:
+                            status='succeeded'
+                            if job_kind is not None:
+                                self.store.write_jsonl(build,job_path,rows)
+                                self.store.write_jsonl(build,metadata_path,
+                                    [coverage_row(source,dependency,job_kind,status,len(rows))])
+                    memory_rows.extend(rows)
+                    if job_kind is not None:
+                        group_coverage.append(coverage_row(source,dependency,job_kind,status,len(rows)))
                 rows=tuple(memory_rows)
                 allowed=set(targets)
                 if any(c.source_granularity!=kind or not set(c.source_window_ids)<=allowed or c.available_from>day for c in rows): raise ValueError('candidate outside claimed layer/cutoff')
+                self.store.write_jsonl(build,coverage_path,group_coverage)
                 self.store.write_jsonl(build,path,rows); candidates.extend(rows)
+                coverage.extend(group_coverage)
                 self._progress(build_id,STAGES[3],i+1,len(groups))
             candidates=tuple({c.candidate_id:c for c in candidates}.values())
             self._progress(build_id,STAGES[4])
@@ -419,6 +543,9 @@ class ConstructionPipeline:
                 audit[c.candidate_id]=c
             self.store.write_jsonl(build,'memory/candidate_history.jsonl',audit.values())
             files=MemoryStore(self.store).write_build(build,candidates=candidates,state=memory)
+            coverage=list({(r['checkpoint_key'],r['kind']):r for r in coverage}.values())
+            self.store.write_jsonl(build,COVERAGE_PATH,coverage)
+            files['memory_extraction_coverage']=COVERAGE_PATH
             files.update(windows='windows.jsonl',window_relations='window_relations.jsonl',replay='replay.jsonl',projects='projects.jsonl',decisions='decisions.jsonl',semantic_relations='semantic_relations.jsonl')
             files['replay_active']='replay_active.jsonl'
             files['memory_candidate_history']='memory/candidate_history.jsonl'
@@ -426,7 +553,7 @@ class ConstructionPipeline:
             result_fingerprint=_result_fingerprint(active,rebuilt_projects,rebuilt_decisions,state.semantic_relations,candidates,memory)
             identity=_digest([input_identity,reference_dependencies,result_fingerprint])
             manifest=BuildManifest.complete(build_id=build_id,run_id=self.store.run_id,graph_fingerprint=self.graph_fingerprint,start_date=start_date,end_date=end_date,parent_build_id=parent.build_id if parent else None,files=files,counts={'windows':len(windows),'changed_windows':len(changed),'replay_entries':len(history),'projects':len(state.projects),'memory_candidates':len(candidates),'memory_versions':len(memory.versions)},provenance={'construction_fingerprint':identity,'construction_input_fingerprint':input_identity,'window_fingerprints':fingerprints,'replay_source_fingerprints':source_fingerprints,'replay_reference_dependencies':reference_dependencies,'node_fingerprints':node_fingerprints,'topology_fingerprints':topology_fingerprints,'windowing_config':asdict(self.planner.config),'signatures':signatures})
-            manifest=replace(manifest,provenance={**manifest.provenance,'construction_result_fingerprint':result_fingerprint,'downstream_checkpoint_policy':DOWNSTREAM_CHECKPOINT_POLICY,'selected_graph_fingerprint':self.graph_fingerprint,'overlay_fingerprint':overlay_fingerprint,'merged_graph_fingerprint':_digest([self.graph_fingerprint,overlay_fingerprint]),'data_source_id':self.data_source_id})
+            manifest=replace(manifest,provenance={**manifest.provenance,'memory_extraction':memory_construction_summary(coverage),'construction_result_fingerprint':result_fingerprint,'downstream_checkpoint_policy':DOWNSTREAM_CHECKPOINT_POLICY,'selected_graph_fingerprint':self.graph_fingerprint,'overlay_fingerprint':overlay_fingerprint,'merged_graph_fingerprint':_digest([self.graph_fingerprint,overlay_fingerprint]),'data_source_id':self.data_source_id})
             self._progress(build_id,STAGES[5])
             reused=None
             if parent and not force and parent.provenance.get('signatures',{}).get('embedding')==signatures['embedding']:

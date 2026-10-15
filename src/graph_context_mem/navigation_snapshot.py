@@ -7,6 +7,7 @@ from datetime import date
 
 from .derived_index import DerivedCatalog
 from .derived_models import WindowSpec, WindowRelation
+from .memory.models import freeze_attributes
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class NavigationSnapshot:
     window_relations: tuple[WindowRelation, ...] = ()
     semantic_relations: tuple[WindowRelation, ...] = ()
     diagnostics: tuple[str, ...] = field(default_factory=tuple)
+    memory_extraction_coverage: tuple[dict, ...] | None = None
 
     def __post_init__(self):
         if not self.run_id or not self.build_id:
@@ -27,6 +29,11 @@ class NavigationSnapshot:
             active_candidate_ids=self.catalog.active_candidate_ids))
         for name in ('windows', 'window_relations', 'semantic_relations', 'diagnostics'):
             object.__setattr__(self, name, tuple(getattr(self, name)))
+        if self.memory_extraction_coverage is not None:
+            from .memory.quarantine import memory_construction_summary
+            rows=tuple(freeze_attributes(deepcopy(row)) for row in self.memory_extraction_coverage)
+            memory_construction_summary(rows)
+            object.__setattr__(self,'memory_extraction_coverage',rows)
         ids = [w.window_id for w in self.windows]
         if len(ids) != len(set(ids)):
             raise ValueError('Navigation snapshot contains duplicate window identities')
@@ -47,4 +54,6 @@ def load_navigation_snapshot(store, build, manifest, catalog):
         source_fingerprint=manifest.graph_fingerprint, catalog=catalog,
         windows=tuple(store.read_jsonl(build, manifest.files['windows'], WindowSpec)),
         window_relations=tuple(store.read_jsonl(build, manifest.files['window_relations'], WindowRelation)),
-        semantic_relations=tuple(store.read_jsonl(build, manifest.files['semantic_relations'], WindowRelation))), ()
+        semantic_relations=tuple(store.read_jsonl(build, manifest.files['semantic_relations'], WindowRelation)),
+        memory_extraction_coverage=(tuple(store.read_jsonl(build,manifest.files['memory_extraction_coverage']))
+            if 'memory_extraction_coverage' in manifest.files else None)), ()

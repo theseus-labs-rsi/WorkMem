@@ -45,10 +45,13 @@ def _fuse(hits):
     return fused
 
 class UnifiedRetriever:
-    def __init__(self, *, derived_index, catalog, provider, raw_retriever=None, router=None):
+    def __init__(self, *, derived_index, catalog, provider, raw_retriever=None, router=None,
+                 memory_extraction_coverage=None):
         self.derived_index,self.catalog,self.provider=derived_index,catalog,provider
         self.raw_retriever=raw_retriever
         self.router=router or QueryRouter(catalog=catalog)
+        from copy import deepcopy
+        self.memory_extraction_coverage=deepcopy(memory_extraction_coverage)
 
     def search(self,request):
         cutoff=request.reference_time or date.today().isoformat()
@@ -147,6 +150,9 @@ class UnifiedRetriever:
             'candidate_exclusion_reasons':candidate_exclusions,
             'empty_lanes':[lane for lane,matches in grouped.items() if not matches],
             'raw_available':self.raw_retriever is not None}
+        from .memory.quarantine import memory_construction_summary
+        coverage['memory_construction']=memory_construction_summary(
+            self.memory_extraction_coverage,cutoff=cutoff)
         package=build_unified_package(profile=profile,plan=plan,lane_matches=grouped,coverage=coverage,
             reference_time=cutoff,max_chars=request.max_chars,raw_result=raw_result,
             graph=self.raw_retriever.graph if self.raw_retriever else None,query=request.query,

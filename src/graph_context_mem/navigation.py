@@ -105,11 +105,14 @@ class Navigation:
         return graph, visible, windows, profile
 
     def _envelope(self, cutoff):
+        from .memory.quarantine import memory_construction_summary
         return dict(source=self.snapshot.source_fingerprint if self.snapshot else self.service.index.fingerprint,
             run_id=self.service.graph.run_id, build_id=self.snapshot.build_id if self.snapshot else None,
             reference_time=cutoff, availability=dict(derived='ready' if self.snapshot else
                 ('navigation_unavailable' if self.service.derived_index is not None else 'not_built'),
-                channels='available'), diagnostics=list(self.diagnostics), items=[], next_cursor=None)
+                channels='available'), diagnostics=list(self.diagnostics), items=[], next_cursor=None,
+            memory_construction=memory_construction_summary(
+                self.snapshot.memory_extraction_coverage if self.snapshot else None,cutoff=cutoff))
 
     @staticmethod
     def _validate(limit, max_chars, start=None, end=None, granularity=None, kinds=None):
