@@ -118,8 +118,8 @@ def _rows_from_bytes(data, kind):
             _identity(row, "to_node_id")
         else:
             for field in ("source_id", "root_id"):
-                if row.get(field) is not None:
-                    _identity(row, field)
+                if row.get(field) is not None and type(row[field]) is not str:
+                    raise ValueError(f"invalid {field} source metadata")
             node_day(row)
         rows.append(row)
     return rows
