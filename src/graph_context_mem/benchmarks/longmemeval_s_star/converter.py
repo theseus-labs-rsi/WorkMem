@@ -4,7 +4,7 @@ from datetime import datetime
 import json
 
 from . import ADAPTER_VERSION, HF_REVISION, PROTOCOL, RAW_SHA256
-from .artifacts import encode, file_sha, lock, safe, sha, verify_prepared, write
+from graph_context_mem.benchmarks.longmemeval_s_star.artifacts import encode, file_sha, lock, safe, sha, verify_prepared, write
 
 QUESTION_TYPES = {'multi-session', 'knowledge-update', 'temporal-reasoning',
     'single-session-assistant', 'single-session-preference', 'single-session-user'}

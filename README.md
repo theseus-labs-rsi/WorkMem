@@ -1,5 +1,7 @@
 # GraphContextMem
 
+源码目录与兼容入口见 [Source layout](docs/architecture/source-layout.md)；完整的旧模块到新模块映射见 [source-layout-map.json](docs/architecture/source-layout-map.json)。
+
 GraphContextMem 将 Graph2.0 的 G1 图和 G2 Channel 通过混合检索与 MCP Server 提供给 Agent。
 
 

@@ -4,8 +4,8 @@ import os
 from pathlib import Path
 import time
 
-from .artifacts import encode, file_sha, lock, read, rows, safe, sha, verify_prepared, write
-from .runner import run_path
+from graph_context_mem.benchmarks.longmemeval_s_star.artifacts import encode, file_sha, lock, read, rows, safe, sha, verify_prepared, write
+from graph_context_mem.benchmarks.longmemeval_s_star.runner import run_path
 
 
 def align(references, predictions):
@@ -82,7 +82,7 @@ def evaluate(layout, run_id, *, judge_model='example-model', judge_base_url=None
             if key or client is not None:
                 started=time.monotonic()
                 try:
-                    from ...generation import check_input_chars
+                    from graph_context_mem.providers.generation import check_input_chars
                     check_input_chars('',prompt,cap)
                     import httpx
                     active=client or httpx.Client(timeout=120)

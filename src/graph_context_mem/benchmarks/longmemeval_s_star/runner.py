@@ -11,7 +11,7 @@ import traceback
 import uuid
 
 from . import ADAPTER_VERSION, PROTOCOL
-from .artifacts import encode, file_sha, lock, read, rows, safe, sha, verify_prepared, write
+from graph_context_mem.benchmarks.longmemeval_s_star.artifacts import encode, file_sha, lock, read, rows, safe, sha, verify_prepared, write
 
 CORE = Path(__file__).resolve().parents[4]
 DEFAULT_AGENT = '/example/baseline/ClaudeCode.js'
@@ -186,7 +186,7 @@ def predict(layout, run_id, *, group_id='group-001', pilot=False, query_workers=
     if query_workers < 1 or query_workers > 24: raise ValueError('query_workers must be in [1,24]')
     run = run_path(layout,run_id)
     if query_runner is None:
-        from ...workspace_agent import run_workspace_query
+        from graph_context_mem.agent.runner import run_workspace_query
         query_runner = run_workspace_query
     with lock(run):
         write(run/'config.json', dict(config, revision=layout.revision,

@@ -4,7 +4,7 @@ import json
 import sys
 
 from . import HF_REVISION
-from .artifacts import Layout, verify_prepared
+from graph_context_mem.benchmarks.longmemeval_s_star.artifacts import Layout, verify_prepared
 
 
 def main(argv=None):
@@ -38,20 +38,20 @@ def main(argv=None):
     try:
         layout=Layout(args.benchmark_root,args.revision,args.index_version)
         if args.command=='prepare':
-            from .converter import prepare
+            from graph_context_mem.benchmarks.longmemeval_s_star.converter import prepare
             result=prepare(layout)
         elif args.command=='verify': result=verify_prepared(layout)
         elif args.command=='build':
-            from .runner import build_group
+            from graph_context_mem.benchmarks.longmemeval_s_star.runner import build_group
             result=build_group(layout,args.run_id,args.group,workers=args.workers,replay_workers=args.replay_workers,
                 weekly_workers=args.weekly_workers,monthly_workers=args.monthly_workers,
                 timeout_seconds=args.timeout_seconds)
         elif args.command=='predict':
-            from .runner import predict
+            from graph_context_mem.benchmarks.longmemeval_s_star.runner import predict
             result=predict(layout,args.run_id,group_id=args.group,pilot=args.pilot,query_workers=args.query_workers,
                 timeout_seconds=args.timeout_seconds,agent_path=args.agent_path,enable_embedding=args.enable_embedding)
         else:
-            from .evaluate import evaluate
+            from graph_context_mem.benchmarks.longmemeval_s_star.evaluate import evaluate
             result=evaluate(layout,args.run_id,judge_model=args.judge_model,judge_base_url=args.judge_base_url)
         print(json.dumps(result,ensure_ascii=False))
         return int(result.get('status')=='failed' or bool(result.get('failed')) or bool(result.get('judge_errors')))
