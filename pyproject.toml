@@ -11,10 +11,13 @@ dependencies = [
   "httpx>=0.27,<1",
   "mcp>=1.0,<3",
   "pydantic>=2.8,<3",
+  "tqdm>=4.66,<5",
+  "pysqlite3-binary>=0.5.4,<1; platform_system == 'Linux'",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=9,<10"]
+benchmark = ["pyarrow>=21,<27"]
 
 [project.scripts]
 graph-context = "graph_context_mem.cli:main"

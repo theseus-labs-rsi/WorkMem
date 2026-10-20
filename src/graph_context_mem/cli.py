@@ -13,7 +13,6 @@ from .config import GraphContextSettings
 from .embeddings import EmbeddingProvider, OpenAICompatibleEmbeddingProvider
 from .index import GraphIndex, graph_fingerprint
 from .loader import load_graph
-from .mcp_server import GraphContextService
 
 
 def _emit(payload: dict) -> None:
@@ -25,6 +24,7 @@ def _provider(settings: GraphContextSettings, override: EmbeddingProvider | None
 
 
 def _doctor(settings: GraphContextSettings) -> int:
+    from .mcp_server import GraphContextService
     graph = load_graph(settings.paths)
     payload = {
         "status": "ready",
@@ -101,6 +101,7 @@ def _split_csv(value: str | None) -> list[str] | None:
 
 
 def _search(settings: GraphContextSettings, provider: EmbeddingProvider, args: argparse.Namespace) -> int:
+    from .mcp_server import GraphContextService
     if not settings.index_path.is_file():
         raise FileNotFoundError(f"Index not found: {settings.index_path}; run `graph-context index` first")
     service = GraphContextService.from_settings(settings, embedding_provider=provider)
@@ -168,11 +169,31 @@ def build_parser() -> argparse.ArgumentParser:
     construct.add_argument('--force',action='store_true')
     construct.add_argument('--workers',type=int,default=int(os.environ.get('GRAPH_CONTEXT_CONSTRUCTION_WORKERS','8')))
     subparsers.add_parser('status',help='Show construction progress and current build')
+    daily = subparsers.add_parser('daily-replay', help='Build independent natural-day Replay from enriched JSONL nodes')
+    for name in ('nodes-file', 'start-date', 'end-date', 'output-dir'):
+        daily.add_argument('--' + name, required=True)
+    daily.add_argument('--workers', type=int, default=24)
     return parser
 
 
-def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProvider | None = None, construction_pipeline=None) -> int:
+def _daily_replay(args, runner=None):
+    from .daily_replay import DailyReplayConfig, DailyReplayRunner, read_daily_nodes
+    nodes = read_daily_nodes(args.nodes_file)
+    config = DailyReplayConfig(workers=args.workers)
+    if runner is None:
+        from .generation import GenerationConfig
+        from .daily_replay_agent import ClaudeCodeDailyReplayAgent
+        runner = DailyReplayRunner(ClaudeCodeDailyReplayAgent(GenerationConfig.from_env('daily_replay')), config)
+    outcomes = runner.run(nodes, args.start_date, args.end_date, args.output_dir)
+    failed = any(day['status'] == 'failed' for day in outcomes.values())
+    _emit({'status': 'failed' if failed else 'completed', 'days': outcomes})
+    return 1 if failed else 0
+
+
+def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProvider | None = None, construction_pipeline=None, daily_replay_runner=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == 'daily-replay':
+        return _daily_replay(args, daily_replay_runner)
     if args.command == 'ingest-agent-run':
         from .feedback import ingest_agent_run
         metadata = json.loads(Path(args.metadata).read_text()) if args.metadata else {}
@@ -232,6 +253,7 @@ def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProv
     if args.command == "search":
         return _search(settings, provider, args)
     if args.command == 'query':
+        from .mcp_server import GraphContextService
         service = GraphContextService.from_settings(settings, embedding_provider=provider)
         _emit(service.query_workspace(query=args.query, reference_time=args.reference_time,
             start_date=args.start_date, end_date=args.end_date, top_k=args.top_k,

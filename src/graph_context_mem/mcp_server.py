@@ -720,6 +720,11 @@ def create_server(
 
 
 def main() -> None:
+    import sys
+    if (os.environ.get('GRAPH_CONTEXT_REPLAY_WORKSPACE') or
+            any(value == '--workspace' or value.startswith('--workspace=') for value in sys.argv[1:])):
+        from .replay_workspace_mcp import main as workspace_main
+        return workspace_main()
     settings = GraphContextSettings.from_env()
     trace_dir_value = os.environ.get("GRAPH_CONTEXT_TRACE_DIR")
     trace_dir = Path(trace_dir_value).resolve() if trace_dir_value else None

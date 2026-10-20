@@ -15,7 +15,7 @@ from .node_summary_pipeline import build_node_index
 
 
 def create_generator(workers):
-    config = replace(GenerationConfig.from_env(), max_concurrency=workers)
+    config = replace(GenerationConfig.from_env('node_summary'), max_concurrency=workers)
     return OpenAICompatibleTextGenerator(config)
 
 

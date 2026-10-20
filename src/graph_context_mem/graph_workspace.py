@@ -18,7 +18,7 @@ from .node_summary_models import canonical_json, digest, safe_path
 
 
 FORMAT = "calendar-workspace-v1"
-SUMMARY_FIELDS = {"summary", "top_summary"}
+SUMMARY_FIELDS = {"summary", "top_summary", "summary_status"}
 
 
 def checked_path(path):
@@ -272,9 +272,13 @@ def load_workspace(workspace, *, require_summaries=False):
             expected_hashes = {path: digest(rows) for path, rows in daily_nodes.items()}
             if hashes != expected_hashes:
                 raise ValueError("modified published summaries")
-            if any(not isinstance(row.get("summary"), list) or not row["summary"] or not row.get("top_summary")
-                   for rows in daily_nodes.values() for row in rows):
-                raise ValueError("incomplete node summaries")
+            from .content_status import contentless_ids
+            for rows in daily_nodes.values():
+                blocked = contentless_ids(rows)
+                for row in rows:
+                    if row['node_id'] not in blocked and (not isinstance(row.get('summary'), list)
+                            or not row['summary'] or not row.get('top_summary')):
+                        raise ValueError('incomplete node summaries')
         if require_summaries and manifest["status"] != "complete":
             raise ValueError("workspace must be complete before downstream reading")
         return manifest, daily_nodes, daily_edges

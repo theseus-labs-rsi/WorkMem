@@ -13,7 +13,7 @@ import uuid
 from .generation import input_char_limit
 from .node_summary_builder import NodeSummaryBuilder
 from .node_summary_models import (NodeSummaryConfig, NodeSummaryError, atomic_json, atomic_text,
-    canonical_json, digest, private_directory, safe_path, source_record, validate_summary)
+    canonical_json, digest, private_directory, safe_path, source_record, validate_node_summary)
 from .node_summary_prompts import PROMPT_VERSION, system_prompt
 
 
@@ -124,6 +124,9 @@ def build_node_index(nodes, *, generator, config: NodeSummaryConfig, output_dir:
         checkpoints = private_directory(output / "checkpoints")
         diagnostics = private_directory(output / "diagnostics")
         model = _model_identity(generator)
+        from .build_progress import current_stage,model_name
+        progress=current_stage()
+        if progress:progress.configure(total=len(nodes),workers=config.workers,model=model_name(generator),unit='节点')
         semantic_config = {key: value for key, value in asdict(config).items() if key != "workers"}
         common = {"model": model, "config": semantic_config, "prompt_version": PROMPT_VERSION,
                   "system_hash": digest(system_prompt(config)), "source_identity": identity}
@@ -145,7 +148,7 @@ def build_node_index(nodes, *, generator, config: NodeSummaryConfig, output_dir:
                 # changed it is a stale valid checkpoint and must be regenerated.
                 if checkpoint["binding"] == bindings[key]:
                     try:
-                        cached[key] = validate_summary(checkpoint["result"], config)
+                        cached[key] = validate_node_summary(checkpoint["result"], config)
                     except ValueError:
                         raise ValueError("invalid checkpoint result") from None
         final_path = safe_path(output / "nodes.jsonl")
@@ -158,11 +161,14 @@ def build_node_index(nodes, *, generator, config: NodeSummaryConfig, output_dir:
         counter_lock = threading.Lock()
         active = peak = 0
         results = dict(cached)
+        if progress:
+            for key in cached:progress.item(key,'reused')
         failures = []
         invocation = uuid.uuid4().hex
 
         def task(node):
             nonlocal active, peak
+            if progress:progress.phase('生成节点 Summary',item_id=node.node_id)
             key = digest(node.node_id)
             with counter_lock:
                 active += 1
@@ -208,8 +214,14 @@ def build_node_index(nodes, *, generator, config: NodeSummaryConfig, output_dir:
                     failures.append(error)
                 else:
                     results[key] = result
+                if progress:
+                    progress.item(key,'failed' if error else 'empty' if result.summary_status else 'completed',
+                        **({'reason':error['code']} if error else {'summary_status':result.summary_status} if result.summary_status else {}))
         report = {**(report_context or {}), "total": len(nodes), "succeeded": len(results), "reused": len(cached),
             "failed": len(failures), "status": "failed" if failures else "complete",
+            "contentless": sum(r.summary_status is not None for r in results.values()),
+            "contentless_nodes": [{"node_id": node.node_id, "summary_status": results[digest(node.node_id)].summary_status}
+                for node in nodes if digest(node.node_id) in results and results[digest(node.node_id)].summary_status],
             "workers": config.workers, "peak_concurrency": peak,
             "peak_generation_concurrency": counted.peak, "generation_calls": counted.calls,
             "request_stats": _stats_delta(before, _stats(generator)),
@@ -218,7 +230,7 @@ def build_node_index(nodes, *, generator, config: NodeSummaryConfig, output_dir:
             "checkpoints_dir": str(checkpoints), "diagnostics_dir": str(diagnostics),
             "errors": sorted(failures, key=lambda row: row["node_key"])}
         if not failures:
-            atomic_text(final_path, "".join(canonical_json({**node.raw, **results[digest(node.node_id)].as_dict()}) + "\n"
+            atomic_text(final_path, "".join(canonical_json({**source_record(node), **results[digest(node.node_id)].as_dict()}) + "\n"
                                            for node in nodes))
         atomic_json(output / "report.json", report)
         return report

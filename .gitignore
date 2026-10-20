@@ -13,3 +13,18 @@ reports/
 .claude/
 .claude.json
 workspaces/
+
+# Local credentials, deployment snapshots, and OS metadata are never source.
+.env.*
+!.env.example
+!.env.sample
+.DS_Store
+._*
+.*-backup.*/
+ops/
+docs/**/*.diff
+
+# Private evidence reviews and retrieval examples from real workspace sources.
+docs/monthly-generic-s1-continuation-20261016.md
+docs/vector-three-query-test-2026-10-20.md
+docs/weekly-four-manual-quality-review-2026-10-16.md

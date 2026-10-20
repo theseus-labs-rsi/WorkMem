@@ -7,9 +7,15 @@ from pathlib import Path
 import sys
 
 from .graph_workspace import (atomic_json, atomic_text, checked_path, digest, load_workspace,
-    prepare_workspace, read_rows, rows_text, workspace_lock)
+    prepare_workspace, read_object, read_rows, rows_text, workspace_lock)
 from .models import GraphNode
 from .node_summary_models import NodeSummaryConfig
+from .build_progress import call_step,current_run,current_stage
+
+
+def sync_vectors_after_stage(args,stage):
+    from .workspace_vectors import sync_vectors_after_stage as sync
+    return sync(args,stage)
 
 
 def build_node_index(*args, **kwargs):
@@ -51,8 +57,10 @@ def summarize_workspace(workspace, *, generator=None, config=NodeSummaryConfig()
                 results = {row["node_id"]: row for row in read_rows(root / ".pipeline/node-summary/nodes.jsonl", "nodes")} if rows else {}
                 published = {}
                 for relative, original_rows in daily.items():
-                    enriched = [{**row, "summary": results[row["node_id"]]["summary"],
-                                 "top_summary": results[row["node_id"]]["top_summary"]} for row in original_rows]
+                    from .content_status import DERIVED_SUMMARY_FIELDS
+                    enriched = [{**{k:v for k,v in row.items() if k not in DERIVED_SUMMARY_FIELDS},
+                        **{k:v for k,v in results[row['node_id']].items() if k in DERIVED_SUMMARY_FIELDS}}
+                        for row in original_rows]
                     path = root / relative / "nodes.jsonl"
                     text = rows_text(enriched)
                     if path.read_text(encoding="utf-8") != text:
@@ -73,22 +81,61 @@ def summarize_workspace(workspace, *, generator=None, config=NodeSummaryConfig()
 
 
 def _commands(subparsers):
-    for command in ("prepare", "summarize", "build"):
+    for command in ("prepare", "summarize", "build", "replay-days", "replay-weeks", "replay-months", "merge-months", "index-vectors"):
         parser = subparsers.add_parser(command, help={"prepare": "Snapshot and organize source records by calendar day",
-            "summarize": "Summarize an existing workspace", "build": "Prepare then summarize a workspace"}[command])
+            "summarize": "Summarize an existing workspace", "build": "Prepare, summarize, replay days, then weeks",
+            "replay-days": "Replay complete enriched workspace days without node summarization",
+            "replay-weeks": "Replay calendar weeks using completed node and daily outputs",
+            "replay-months": "Replay months then merge serially using current daily and weekly outputs",
+            "merge-months": "Merge current monthly outputs serially",
+            "index-vectors":"Backfill persistent vectors without generation or Replay"}[command])
         parser.set_defaults(workspace_command=command)
         parser.add_argument("--workspace", type=Path, required=True)
-        if command != "summarize":
+        parser.add_argument('--progress',choices=('auto','bar','plain','off'),default='auto')
+        parser.add_argument('--log-dir',type=Path,default=None)
+        parser.add_argument('--log-interval',type=float,default=10)
+        if command!='prepare':
+            parser.add_argument('--enable-vectors',action='store_true')
+            parser.add_argument('--vector-index',type=Path,default=None)
+            parser.add_argument('--vector-dataset',default=None)
+            parser.add_argument('--vector-final-store',type=Path,default=None)
+            parser.add_argument('--chunk-chars',type=int,default=3000)
+            parser.add_argument('--overlap-chars',type=int,default=0)
+            parser.add_argument('--embedding-batch-size',type=int,default=32)
+        if command=='index-vectors':
+            parser.add_argument('--vector-stage',choices=('node','day','week','month','merge','final'),default='final')
+            parser.add_argument('--dry-run',action='store_true')
+        if command in {"prepare", "build"}:
             parser.add_argument("--nodes-file", type=Path)
             parser.add_argument("--edges-file", type=Path)
             parser.add_argument("--root", type=Path)
             parser.add_argument("--run-id")
             parser.add_argument("--start-date")
             parser.add_argument("--end-date")
-        if command != "prepare":
+        if command in {"summarize", "build"}:
             parser.add_argument("--workers", type=int, default=24)
             parser.add_argument("--summary-max-chars", type=int, default=1000)
             parser.add_argument("--top-summary-max-chars", type=int, default=1000)
+        if command in {"build", "replay-days"}:
+            parser.add_argument("--replay-workers", type=int, default=24)
+        if command in {"build", "replay-weeks"}:
+            parser.add_argument("--weekly-workers", type=int, default=8)
+            parser.add_argument("--weekly-timeout-seconds", type=int, default=1800)
+            parser.add_argument("--weekly-max-corrections", type=int, default=5)
+            parser.add_argument("--weekly-max-regenerations", type=int, default=3)
+        if command in {"build", "replay-months"}:
+            parser.add_argument("--monthly-workers", type=int, default=2)
+            parser.add_argument("--monthly-step-days", type=int, default=14)
+            parser.add_argument("--monthly-timeout-seconds", type=int, default=1800)
+            parser.add_argument("--monthly-max-corrections", type=int, default=5)
+            parser.add_argument("--monthly-max-regenerations", type=int, default=3)
+            parser.add_argument("--monthly-seed-candidates", type=Path,
+                                help="Explicit JSON map of selected month IDs to retained candidate paths")
+            parser.add_argument("--monthly-window-limit", type=int,
+                                help="Pilot only the first N month windows; skip final merge")
+        if command in {"build", "replay-months", "merge-months"}:
+            parser.add_argument("--evolution-timeout-seconds", type=int, default=1800)
+            parser.add_argument('--merge-mode', choices=('incremental_pairs', 'incremental_single', 'legacy'), default='incremental_pairs')
 
 
 def register_workspace_parser(subparsers):
@@ -130,26 +177,118 @@ def _prepare_args(args):
                              source_identity=identity, source_attachments=attachments)
 
 
-def run_workspace_args(args, *, generator=None):
+def _run_workspace_args(args, *, generator=None, replay_generator=None, weekly_agent=None,
+                       monthly_agent=None, evolution_agent=None):
     try:
         command = args.workspace_command
+        if command=='index-vectors':
+            result=call_step('vectors',sync_vectors_after_stage,args,args.vector_stage)
+            if current_run():result={**result,'build_logs':str(current_run().log_dir)}
+            print(json.dumps(result,ensure_ascii=False))
+            return 1 if result['status']=='failed' else 0
+        vector_reports={}
+        def index_stage(stage):
+            if not getattr(args,'enable_vectors',False):return
+            try:vector_reports[stage]=call_step(stage+'_vectors',sync_vectors_after_stage,args,stage)
+            except Exception as error:
+                vector_reports[stage]={'status':'failed','error_type':type(error).__name__,
+                    'reason':'Vector synchronization failed; successful Replay artifacts are unchanged'}
         config = NodeSummaryConfig(summary_max_chars=getattr(args, "summary_max_chars", 1000),
             top_summary_max_chars=getattr(args, "top_summary_max_chars", 1000), workers=getattr(args, "workers", 24))
+        if command in {'build', 'summarize', 'replay-days', 'replay-weeks'}:
+            from .workspace_monthly_replay import invalidate_monthly_replay
+            invalidate_monthly_replay(args.workspace, f'upstream stage requested by workspace {command}')
         if command in {"prepare", "build"}:
-            report = _prepare_args(args)
+            report = call_step('prepare',_prepare_args,args)
+        if command in {'build', 'replay-days'}:
+            from .workspace_weekly_replay import invalidate_weekly_replay
+            invalidate_weekly_replay(args.workspace, f'upstream stage requested by workspace {command}')
         if command in {"summarize", "build"}:
-            report = summarize_workspace(args.workspace, generator=generator, config=config)
+            # A completed workspace is already an authenticated enriched input.
+            # Rebuilding must not even construct a node-summary provider.
+            with workspace_lock(args.workspace) as root:
+                existing, _, _ = load_workspace(root)
+            if existing['status'] != 'complete':
+                from .workspace_weekly_replay import invalidate_weekly_replay
+                invalidate_weekly_replay(args.workspace, 'node summaries are being rebuilt')
+            if existing['status']=='complete':
+                def reuse():
+                    cached=existing['summary_report'];progress=current_stage()
+                    if progress:
+                        progress.configure(total=cached['total'],workers=0,model='未调用（复用已有 Summary）',unit='节点')
+                        progress.set_counts(cached['total'],reused=cached['total'])
+                    return cached
+                report=call_step('node',reuse)
+            else:
+                report=call_step('node',summarize_workspace,args.workspace,generator=generator,config=config)
+            if report['status']=='complete':index_stage('node')
+        if command == 'replay-days' or command == 'build' and report['status'] == 'complete':
+            from .daily_replay import DailyReplayConfig
+            from .workspace_daily_replay import replay_workspace
+            replay = call_step('day',replay_workspace,args.workspace, generator=replay_generator,
+                                      config=DailyReplayConfig(workers=args.replay_workers))
+            report = {**report, 'status': replay['status'], 'daily_replay': replay} if command == 'build' else replay
+            if replay['status']=='complete':index_stage('day')
+        if command == 'replay-weeks' or command == 'build' and report['status'] == 'complete':
+            from .weekly_replay import WeeklyReplayConfig
+            from .workspace_weekly_replay import replay_workspace_weeks
+            weekly = call_step('week',replay_workspace_weeks,args.workspace, agent=weekly_agent,
+                config=WeeklyReplayConfig(workers=args.weekly_workers,
+                    timeout_seconds=args.weekly_timeout_seconds,
+                    max_corrections=args.weekly_max_corrections,
+                    max_regenerations=args.weekly_max_regenerations))
+            report = {**report, 'status': weekly['status'], 'weekly_replay': weekly} if command == 'build' else weekly
+            if weekly['status']=='complete':index_stage('week')
+        if command == 'replay-months' or command == 'build' and report['status'] == 'complete':
+            from .monthly_replay import MonthlyReplayConfig
+            from .workspace_monthly_replay import replay_workspace_months
+            monthly = call_step('month',replay_workspace_months,args.workspace, agent=monthly_agent,
+                window_limit=getattr(args, 'monthly_window_limit', None),
+                seed_candidates=read_object(args.monthly_seed_candidates) if getattr(args, 'monthly_seed_candidates', None) else None,
+                config=MonthlyReplayConfig(workers=args.monthly_workers, step_days=args.monthly_step_days,
+                    timeout_seconds=args.monthly_timeout_seconds,
+                    max_corrections=getattr(args, 'monthly_max_corrections', 5),
+                    max_regenerations=getattr(args, 'monthly_max_regenerations', 3)))
+            report = {**(report if command == 'build' else {}), 'status': monthly['status'], 'monthly_replay': monthly}
+            if monthly['status'] in {'complete','waiting'}:index_stage('month')
+        if command == 'merge-months' or (command in {'build', 'replay-months'}
+                and getattr(args, 'monthly_window_limit', None) is None
+                and report['status'] in {'complete', 'waiting'}):
+            from .workspace_project_evolution import merge_workspace_months
+            final = call_step('merge',merge_workspace_months,args.workspace, agent=evolution_agent,
+                timeout_seconds=args.evolution_timeout_seconds, merge_mode=args.merge_mode)
+            report = {**(report if command != 'merge-months' else {}), 'status': final['status'], 'project_evolution': final}
+            if final['status'] in {'complete','waiting'}:index_stage('final')
+        if vector_reports:report={**report,'vector_indexes':vector_reports}
+        if current_run():report={**report,'build_logs':str(current_run().log_dir)}
         print(json.dumps(report, ensure_ascii=False))
-        return 1 if report["status"] == "failed" else 0
+        return 1 if report["status"] in {'failed', 'blocked', 'conflict'} or any(v['status']=='failed' for v in vector_reports.values()) else 0
     except (ValueError, OSError, UnicodeError) as error:
         print(json.dumps({"status": "error", "error_type": type(error).__name__}), file=sys.stderr)
         return 2
 
 
-def main(argv=None, *, generator=None):
+def run_workspace_args(args,**providers):
+    from .build_progress import BuildRun,plan
+    try:
+        interval=getattr(args,'log_interval',10)
+        if interval<0:raise ValueError('log-interval must be nonnegative')
+        with BuildRun(args.workspace,plan(args.workspace_command,getattr(args,'monthly_window_limit',None)),
+            mode=getattr(args,'progress','auto'),log_dir=getattr(args,'log_dir',None),heartbeat_seconds=interval) as run:
+            code=_run_workspace_args(args,**providers)
+            if code:run.command_failed=True;run.emit('command_failed',exit_code=code)
+            return code
+    except (ValueError,OSError) as error:
+        print(json.dumps({'status':'error','error_type':type(error).__name__}),file=sys.stderr)
+        return 2
+
+
+def main(argv=None, *, generator=None, replay_generator=None, weekly_agent=None,
+         monthly_agent=None, evolution_agent=None):
     parser = argparse.ArgumentParser(description="Prepare and summarize Monday–Sunday calendar workspaces")
     _commands(parser.add_subparsers(dest="workspace_command", required=True))
-    return run_workspace_args(parser.parse_args(argv), generator=generator)
+    return run_workspace_args(parser.parse_args(argv), generator=generator, replay_generator=replay_generator,
+                              weekly_agent=weekly_agent, monthly_agent=monthly_agent, evolution_agent=evolution_agent)
 
 
 if __name__ == "__main__":

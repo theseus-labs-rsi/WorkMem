@@ -26,9 +26,13 @@ class NodeSummaryConfig:
 class NodeSummary:
     summary: tuple[str, ...]
     top_summary: str
+    summary_status: str | None = None
 
     def as_dict(self):
-        return {"summary": list(self.summary), "top_summary": self.top_summary}
+        value = {"summary": list(self.summary), "top_summary": self.top_summary}
+        if self.summary_status is not None:
+            value['summary_status'] = self.summary_status
+        return value
 
 
 class NodeSummaryError(RuntimeError):
@@ -44,7 +48,19 @@ def digest(value: Any) -> str:
 
 
 def source_record(node) -> dict:
-    return {key: value for key, value in node.raw.items() if key not in {"summary", "top_summary"}}
+    from .content_status import DERIVED_SUMMARY_FIELDS
+    return {key: value for key, value in node.raw.items() if key not in DERIVED_SUMMARY_FIELDS}
+
+
+def validate_node_summary(value, config):
+    """Persisted controller envelope; model JSON keeps its original strict schema."""
+    from .content_status import CONTENTLESS_STATUSES
+    if type(value) is dict and set(value) == {'summary', 'top_summary', 'summary_status'}:
+        if (value['summary_status'] not in CONTENTLESS_STATUSES
+                or value['summary'] != [] or value['top_summary'] != ''):
+            raise ValueError('Invalid contentless node summary')
+        return NodeSummary((), '', value['summary_status'])
+    return validate_summary(value, config)
 
 
 def validate_summary(value: Any, config: NodeSummaryConfig, *, allow_empty=False) -> NodeSummary:

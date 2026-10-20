@@ -107,7 +107,9 @@ class NodeSummaryBuilder:
                 mapped.append(result.as_dict())
             offset = end
         if not mapped:
-            raise NodeSummaryError("no_content")
+            from .node_text import node_text_view
+            body, _ = node_text_view(source_record(node))
+            return NodeSummary((), '', 'no_content' if body.strip() else 'missing_body')
         if self._fits(fragment(0, len(source))):
             return validate_summary(mapped[0], self.config)
         return self._reduce(mapped, metadata, diagnostics_dir)

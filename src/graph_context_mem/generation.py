@@ -74,6 +74,24 @@ def _parse_generation_response(response):
     if not isinstance(payload,dict): fail('content_non_object',path)
     return payload
 
+def generation_model(stage=None, *, env=None):
+    """Resolve a stage's model without needing credentials or changing limits."""
+    environment = os.environ if env is None else env
+    stages = ('node_summary', 'daily_replay', 'weekly_replay', 'monthly_replay', 'monthly_merge')
+    if stage is not None and stage not in stages:
+        raise ValueError('Unknown generation stage')
+    if stage is not None:
+        name = 'ARK_' + stage.upper() + '_MODEL'
+        if name in environment:
+            model = environment[name].strip()
+            if not model:
+                raise ValueError(name + ' must not be blank')
+            return model
+        if stage in ('monthly_replay', 'monthly_merge'):
+            return 'example-model'
+    return environment.get('ARK_GENERATION_MODEL', 'example-model')
+
+
 @dataclass(frozen=True, slots=True)
 class GenerationConfig:
     base_url: str
@@ -95,11 +113,11 @@ class GenerationConfig:
             raise ValueError('Invalid generation resource configuration')
 
     @classmethod
-    def from_env(cls):
+    def from_env(cls, stage=None):
         key = os.environ.get('ARK_API_KEY', '').strip()
         if not key:
             raise ValueError('ARK_API_KEY is required for generation requests')
-        return cls(os.environ.get('ARK_OPENAI_BASE_URL', 'https://provider.invalid/api/v3').rstrip('/'), os.environ.get('ARK_GENERATION_MODEL', 'example-model'), key,
+        return cls(os.environ.get('ARK_OPENAI_BASE_URL', 'https://provider.invalid/api/v3').rstrip('/'), generation_model(stage), key,
             requests_per_minute=int(os.environ.get('ARK_GENERATION_RPM','50000')),
             tokens_per_minute=int(os.environ.get('ARK_GENERATION_TPM','10000000')),
             max_concurrency=int(os.environ.get('ARK_GENERATION_CONCURRENCY','32')),
