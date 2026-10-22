@@ -280,11 +280,14 @@ class ReplayWorkspaceService(VectorRetrievalMixin):
         card['evidence_node_ids']=list(record.get('evidence_node_ids',[]))[:5]
         card['evidence_ids_truncated']=len(record.get('evidence_node_ids',[]))>5
         if record['kind']=='node':
+            card['node_id']=record['id']
             card['actions']={'read':{'tool':'read_node_content','arguments':{'node_id':record['id']}}}
         elif record['kind']!='relation':
             card['actions']={'read':{'tool':'get_record','arguments':{'ref':record['ref'],'view':'detail'}}}
             if record['kind'] in {'window','summary','project','memory'}:
                 card['actions']['expand']={'tool':'list_children','arguments':{'parent_ref':record['ref']}}
+            if record['kind']=='project':
+                card['actions']['expand']={'tool':'list_project_nodes','arguments':{'project_id':record['id'],'level':record['level']}}
             origin=next((r['ref'] for r in self.snapshot.records.values() if r['kind']=='window'
                          and r['level']==record['level'] and r['id']==record.get('origin_id')),None)
             if origin:card['origin_ref']=origin
@@ -313,7 +316,7 @@ class ReplayWorkspaceService(VectorRetrievalMixin):
             return pos
         except (ValueError,KeyError,TypeError,UnicodeError):raise ValueError('Invalid cursor or changed snapshot/query/filter/budget') from None
 
-    def _page(self, ranked, operation, f, *, extras=None):
+    def _page(self, ranked, operation, f, *, extras=None, compact=False):
         self._validate(f)
         binding=hashlib.sha256(_json([operation,{k:v for k,v in f.items() if k!='cursor'},[r['ref'] for r,_ in ranked]]).encode()).hexdigest()
         pos=self._position(f.get('cursor'),binding,len(ranked));out=self._envelope();out['total_matches']=len(ranked)
@@ -328,7 +331,20 @@ class ReplayWorkspaceService(VectorRetrievalMixin):
             return value
         while pos<len(ranked) and len(out['items'])<limit:
             record,reason=ranked[pos]
-            card=self._card(record,include_raw=f.get('include_raw',False),raw_max_chars=f.get('raw_max_chars',4000),reason=reason,filters=f)
+            if compact:
+                summary=record.get('summary') or ''
+                if not isinstance(summary,str):summary=_json(summary)
+                card={k:deepcopy(record[k]) for k in ('id','ref','title','level','kind','status') if k in record}
+                card.update(summary=summary[:240],summary_truncated=len(summary)>240,
+                    node_count=len(record.get('node_ids',[])),
+                    time_range=dict(start_date=record.get('start_date'),end_date=record.get('end_date')),
+                    actions={'read':{'tool':'get_record','arguments':{'ref':record['ref'],'view':'detail'}},
+                             'expand':{'tool':'list_project_nodes','arguments':{'project_id':record['id'],'level':record['level']}}})
+                if record['kind']=='node':
+                    card['node_id']=record['id']
+                    card['actions']={'read':{'tool':'read_node_content','arguments':{'node_id':record['id']}}}
+            else:
+                card=self._card(record,include_raw=f.get('include_raw',False),raw_max_chars=f.get('raw_max_chars',4000),reason=reason,filters=f)
             if (f.get('start_date') and record.get('start_date','')<f['start_date'] or f.get('end_date') and record.get('end_date','')>f['end_date']):
                 card['partial_time_overlap']=True;card['summary_scope']='whole_record'
             if reason and reason.get('expansion_reason'):card['expansion_reason']=reason['expansion_reason']
@@ -431,6 +447,10 @@ class ReplayWorkspaceService(VectorRetrievalMixin):
 
     def list_children(self, *, parent_ref, target_level=None, query='', mode='lexical', **filters):
         parent=self._record(parent_ref)
+        if parent['kind']=='project' and target_level in (None,'node'):
+            if not self._eligible(parent,dict(as_of=filters.get('as_of'))):
+                return self._page([],dict(children=parent_ref,target='node'),filters)
+            return self.list_project_nodes(project_id=parent['id'],level=parent['level'],query=query,mode=mode,**filters)
         if target_level is None:
             idx=LEVELS.index(parent['level']);target_level=LEVELS[idx+1] if idx<len(LEVELS)-1 else 'node'
         if target_level not in LEVELS:raise ValueError('Unknown target_level')
@@ -475,14 +495,35 @@ class ReplayWorkspaceService(VectorRetrievalMixin):
             front=new
         return self._page(rows,dict(lineage=ref,direction=direction,depth=depth),filters)
 
-    def list_projects(self, *, level=None, **filters):
+    def list_projects(self, *, level=None, view='compact', **filters):
+        if view not in {'compact','detail'}:raise ValueError('view must be compact or detail')
+        filters={k:v for k,v in filters.items() if v is not None or k not in {'limit','max_chars','cursor'}}
+        self._validate(filters)
         if level is None:
             level = next((candidate for candidate in LEVELS if any(
                 p['level'] == candidate and self._eligible(p, filters) for p in self._projects)), 'final')
         if level not in LEVELS:raise ValueError('Unknown level')
-        result = self.search_projects(query='', level=level, mode='lexical', **filters)
-        result['level'] = level
-        return result
+        rows=[p for p in self._projects if p['level']==level and self._eligible(p,filters)]
+        ranked=self._rank(rows,'','lexical')
+        if view=='compact' and not any(k in filters for k in ('limit','max_chars','cursor')):
+            out=self._envelope()
+            for project,_ in ranked:
+                summary=project.get('summary') or ''
+                if not isinstance(summary,str):summary=_json(summary)
+                out['items'].append(dict(id=project['id'],title=project.get('title',''),
+                    summary=summary[:240],summary_truncated=len(summary)>240,
+                    node_count=len(project.get('node_ids',[]))))
+            out.update(level=level,view=view,pagination_mode='all',catalog_complete=True,
+                total_matches=len(rows),returned_count=len(out['items']),
+                summaries_truncated=any(x['summary_truncated'] for x in out['items']),
+                detail_hint='Use id with list_project_nodes(project_id=id) or search_projects(query=id).')
+            return out
+        out=self._page(ranked,dict(projects='',level=level,view=view),filters,
+            extras=dict(level=level,view=view,pagination_mode='paged',returned_count=50,catalog_complete=False),
+            compact=view=='compact')
+        out.update(pagination_mode='paged',returned_count=len(out['items']),
+            catalog_complete=out.get('next_cursor') is None and out.get('status')!='budget_too_small')
+        return out
 
     def search_projects(self, *, query='', level=None, mode='lexical', **filters):
         self._validate(dict(filters,mode=mode))
@@ -490,7 +531,9 @@ class ReplayWorkspaceService(VectorRetrievalMixin):
         exact=[p for p in rows if query and query.casefold() in {str(p.get('id','')).casefold(),str(p.get('title','')).casefold(),str(p.get('payload',{}).get('name','')).casefold(),*[str(a).casefold() for a in p.get('aliases',[])]}]
         return self._page(self._rank(exact or rows,query,mode),dict(projects=query,level=level,mode=mode),filters)
 
-    def list_project_nodes(self, *, project_id=None, project_name=None, level=None, query='', mode='lexical', **filters):
+    def list_project_nodes(self, *, project_id=None, project_name=None, level=None, query='', mode='lexical', view='compact', **filters):
+        if view not in {'compact','detail'}:raise ValueError('view must be compact or detail')
+        if filters.get('include_raw'):view='detail'
         self._validate(dict(filters,mode=mode))
         if project_id is not None:
             candidates=[p for p in self._project_ids.get(project_id,[]) if level is None or p['level']==level]
@@ -520,7 +563,8 @@ class ReplayWorkspaceService(VectorRetrievalMixin):
             if len(targets)!=1:raise ValueError('Project merge target is unavailable or ambiguous')
             project=targets[0]
         rows=[self._nodes[n] for n in project.get('node_ids',[]) if n in self._nodes and self._eligible(self._nodes[n],filters)]
-        return self._page(self._rank(rows,query,mode),dict(project=project['ref'],query=query,mode=mode),filters,extras=dict(project_ref=project['ref'],project_id=project['id']))
+        return self._page(self._rank(rows,query,mode),dict(project=project['ref'],query=query,mode=mode,view=view),filters,
+            extras=dict(project_ref=project['ref'],project_id=project['id'],view=view),compact=view=='compact')
 
     def search_memory(self, *, query='', memory_kinds=None, level=None, task_context=None, statuses=None, mode='lexical', **filters):
         f=dict(filters,memory_kinds=memory_kinds,statuses=statuses,mode=mode);self._validate(f)
@@ -602,7 +646,17 @@ class ReplayWorkspaceService(VectorRetrievalMixin):
                         rows.append((r,dict(expansion_reason='graph',hops=len(new),path=new)));queue.append((target,new))
         return self._page(rows,dict(neighbors=node_id,mode=mode,hops=hops,direction=direction,relation_types=relation_types,before=before,after=after),filters)
 
-    def read_node_content(self, *, node_id, offset=0, max_chars=None, format='text', section_id=None, as_of=None):
+    def list_node_sections(self, *, node_id=None, ref=None, query='', limit=50, cursor=None, max_chars=8000, as_of=None):
+        from graph_context_mem.retrieval.evidence import list_node_sections
+        return list_node_sections(self,node_id=node_id,ref=ref,query=query,limit=limit,cursor=cursor,max_chars=max_chars,as_of=as_of)
+
+    def read_node_contents(self, *, node_ids, cursor=None, max_chars=24000, as_of=None):
+        from graph_context_mem.retrieval.evidence import read_node_contents
+        return read_node_contents(self,node_ids=node_ids,cursor=cursor,max_chars=max_chars,as_of=as_of)
+
+    def read_node_content(self, *, node_id=None, ref=None, offset=0, max_chars=None, format='text', section_id=None, as_of=None):
+        from graph_context_mem.retrieval.evidence import resolve_node
+        node_id=resolve_node(self,node_id=node_id,ref=ref,as_of=as_of)
         _int(offset,'offset',minimum=0,maximum=1000000000)
         if max_chars is not None:_int(max_chars,'max_chars')
         _date(as_of,'as_of')

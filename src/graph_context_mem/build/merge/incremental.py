@@ -221,7 +221,8 @@ def run_incremental_project_evolution(monthly_results, *, monthly_run, output_di
     root = Path(output_dir).absolute()
     try:
         with writer_lock(root):
-            windows = source_index(monthly_results, config.monthly_step_days, node_catalog)
+            windows = source_index(monthly_results, config.monthly_step_days, node_catalog,
+                                   tail_window_id=monthly_run.get('tail_window_id'))
             reasons = _barrier(windows, monthly_run)
             state = load_current_state(root)
             result.update(current_revision=current_revision(root), processed_window_ids=state['processed_window_ids'])

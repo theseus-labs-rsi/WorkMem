@@ -12,7 +12,17 @@ from graph_context_mem.storage.node_references import compact_state
 from graph_context_mem.observability.progress import phase
 
 
-def merge_workspace_months(workspace, *, agent=None, timeout_seconds=1800, merge_mode='incremental_pairs'):
+def merge_workspace_months(workspace, *, agent=None, timeout_seconds=1800,
+                           merge_mode='incremental_single', timeout_retries=3):
+    """Resume committed state after timeouts, at most three additional attempts."""
+    from graph_context_mem.build.merge.timeout_retry import run_merge_with_timeout_retries
+    return run_merge_with_timeout_retries(workspace,
+        lambda: _merge_workspace_months_once(workspace, agent=agent,
+            timeout_seconds=timeout_seconds, merge_mode=merge_mode),
+        timeout_retries=timeout_retries, agent=agent)
+
+
+def _merge_workspace_months_once(workspace, *, agent=None, timeout_seconds=1800, merge_mode='incremental_single'):
     """Publish only the native committed prefix, preserving revisions on failure."""
     ProjectEvolutionConfig(timeout_seconds=timeout_seconds, merge_mode=merge_mode)
     with workspace_lock(workspace) as root:

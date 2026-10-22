@@ -1,14 +1,17 @@
 """Shared optional-on-read, required-on-generation project summary contract."""
 import re
+from graph_context_mem.storage.project_ids import project_id_fields, validate_project_ids
 
 
 def project_summary_fields(payload):
     """Preserve presence: do not upgrade legacy sources by inventing a field."""
-    return ({'project_summaries': payload['project_summaries']}
+    fields=({'project_summaries': payload['project_summaries']}
             if 'project_summaries' in payload else {})
+    return {**fields,**project_id_fields(payload)}
 
 
 def validate_project_summaries(payload, *, required=False):
+    validate_project_ids(payload)
     if 'project_summaries' not in payload:
         if required:
             raise ValueError('project_summaries is required for new model output')

@@ -10,7 +10,7 @@ from graph_context_mem.storage.node_references import materialize_replay
 from graph_context_mem.storage.summaries import validate_project_summaries
 
 
-def source_index(results, step, node_catalog=None):
+def source_index(results, step, node_catalog=None, *, tail_window_id=None):
     pairs = results.items() if isinstance(results, Mapping) else ((None, w) for w in results)
     indexed, nodes = {}, {}
     for key, source in pairs:
@@ -74,15 +74,29 @@ def source_index(results, step, node_catalog=None):
             seen.add(signature)
         indexed[ident] = obj
     ordered = sorted(indexed.values(), key=lambda w: w['start_date'])
+    if tail_window_id is not None and (not ordered or len(ordered) < 2
+            or ordered[-1]['id'] != tail_window_id):
+        raise ValueError('Declared tail window must be the exact final monthly window')
     for previous, current in zip(ordered, ordered[1:]):
-        if (_date(current['start_date']) - _date(previous['start_date'])).days != step:
+        delta = (_date(current['start_date']) - _date(previous['start_date'])).days
+        is_tail = tail_window_id is not None and current['id'] == tail_window_id
+        if is_tail:
+            if not (0 < delta < step and delta % 7 == 0):
+                raise ValueError('Declared tail window must shorten only the final schedule step')
+        elif delta != step:
             raise ValueError('Monthly schedule is not regular at configured step')
     return ordered
 
 
 def build_catalogs(prior, windows):
+    from graph_context_mem.storage.project_ids import reserve_project_id, short_project_id
     catalogs = copy.deepcopy(prior['catalogs'])
     nodes = copy.deepcopy(prior['nodes'])
+    owners={}
+    for row in catalogs['projects']:
+        reserve_project_id(owners,row['candidate_id'],row['ref'])
+    for project in prior['projects']:
+        if project['id'] not in owners:owners[project['id']]=('historical',project['id'])
     for window in windows:
         for node in window['nodes']:
             ident = node['node_id']
@@ -91,8 +105,9 @@ def build_catalogs(prior, windows):
             nodes[ident] = node
         for name, members in window['projects'].items():
             ref = _ref('monthly-project', [window['id'], name])
+            if any(row['ref']==ref for row in catalogs['projects']):continue
             entry = dict(ref=ref, window_id=window['id'], source_name=name, node_ids=members,
-                candidate_id=_ref('global-project', [ref]), source_record={name: members})
+                candidate_id=reserve_project_id(owners,short_project_id([ref]),ref), source_record={name: members})
             if 'project_summaries' in window:
                 entry['summary'] = window['project_summaries'][name]
             if not any(row['ref'] == ref for row in catalogs['projects']): catalogs['projects'].append(entry)

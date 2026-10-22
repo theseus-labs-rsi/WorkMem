@@ -126,10 +126,13 @@ def _compact_checkpoint(private, checkpoint, binding, result_path, value):
     Caller must authenticate the checkpoint and compare exact canonical inputs
     before calling. Generation fingerprint remains unchanged: no new inference.
     """
-    projected = {**value, 'nodes': _node_index(value['nodes'])}
+    from graph_context_mem.storage.project_ids import project_ids_for
+    projected = {**value, 'nodes': _node_index(value['nodes']),
+                 'project_ids':project_ids_for(value['id'],value['projects'])}
     if projected == value:
         return result_path, value
-    destination = checked_path(result_path.with_name(result_path.stem + '.node-index-v1.json'))
+    suffix='.project-ids-v1.json' if 'project_ids' not in value else '.node-index-v1.json'
+    destination = checked_path(result_path.with_name(result_path.stem + suffix))
     if destination.exists():
         if read_object(destination) != projected:
             raise ValueError('Conflicting compact weekly checkpoint result')

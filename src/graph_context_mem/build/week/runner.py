@@ -188,7 +188,7 @@ def _validate_result(payload, ids, *, require_project_summaries=False, nodes=())
     reject_contentless_evidence(payload, nodes)
     required = {'summary', 'memory', 'projects'}
     if (not isinstance(payload, dict) or not required <= set(payload)
-            or set(payload) - required - {'project_summaries'}):
+            or set(payload) - required - {'project_summaries','project_ids'}):
         raise ValueError('Expected summary, memory, projects and optional project_summaries')
     render_replay_summary(payload['summary'])
     memory = payload['memory']
@@ -481,6 +481,8 @@ def run_weekly_replay(nodes, *, start_date, end_date, output_dir, edges=(), agen
             obj = {'id': metadata['id'], 'start_date': str(first), 'end_date': str(last),
                    'timezone': config.timezone, 'nodes': _node_index([node for node, _ in members]),
                    'coverage': coverage, **payload}
+            from graph_context_mem.storage.project_ids import project_ids_for
+            obj['project_ids']=project_ids_for(obj['id'],obj['projects'])
             _publish(destination, obj)
             metadata['status'] = 'passed' if members else 'empty'
         except Exception as error:

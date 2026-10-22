@@ -135,7 +135,7 @@ def _commands(subparsers):
                                 help="Pilot only the first N month windows; skip final merge")
         if command in {"build", "replay-months", "merge-months"}:
             parser.add_argument("--evolution-timeout-seconds", type=int, default=1800)
-            parser.add_argument('--merge-mode', choices=('incremental_pairs', 'incremental_single', 'legacy'), default='incremental_pairs')
+            parser.add_argument('--merge-mode', choices=('incremental_pairs', 'incremental_single', 'legacy'), default='incremental_single')
 
 
 def register_workspace_parser(subparsers):

@@ -17,6 +17,7 @@ from graph_context_mem.build.node.models import digest
 from graph_context_mem.storage.node_references import materialize_replay, node_digest
 from graph_context_mem.build.day.schema import project_daily_nodes, validate_daily_result
 from graph_context_mem.storage.summaries import validate_project_summaries
+from graph_context_mem.storage.project_ids import reserve_project_id, short_project_id, validate_project_ids
 
 
 @dataclass
@@ -88,6 +89,7 @@ def load_replay_snapshot(workspace, dataset=None, *, final_store=None):
     Missing/stale stages are diagnostics. A certified artifact that fails its
     identity, membership, summary projection or content digest is rejected.
     """
+    project_id_owners={}
     root = checked_path(workspace)
     _idle(root)
     initial_manifest = read_object(root / 'manifest.json')
@@ -240,6 +242,7 @@ def load_replay_snapshot(workspace, dataset=None, *, final_store=None):
                 native_refs[child_id] = child
                 link(ref, child)
         projects = value.get('projects', {})
+        validate_project_ids(value)
         if 'project_summaries' in value:
             validate_project_summaries(value)
         iterator = projects.items() if isinstance(projects, dict) else ((p['name'], p) for p in projects)
@@ -254,7 +257,8 @@ def load_replay_snapshot(workspace, dataset=None, *, final_store=None):
             members = item.get('node_ids', [])
             if not set(members + item.get('evidence_node_ids', [])) <= allowed:
                 raise ValueError('Replay project evidence is outside window membership')
-            ident_project = item.get('id') or f'{level}:{ident}:project:{digest(name)[:20]}'
+            ident_project = item.get('id') or value.get('project_ids',{}).get(name) or short_project_id([ident,name])
+            reserve_project_id(project_id_owners,ident_project,(level,ident,name))
             child = add(level, 'project', ident_project, name, summary, start, end,
                 members, evidence=item.get('evidence_node_ids', members), payload=item, origin_id=ident,
                 aliases=list(dict.fromkeys([name] + item.get('aliases', []))),

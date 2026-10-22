@@ -56,9 +56,11 @@ def _days(start, count):
     return [str(start + timedelta(days=i)) for i in range(count)]
 
 
-def plan_monthly_windows(start_date, end_date, *, step_days=14):
+def plan_monthly_windows(start_date, end_date, *, step_days=14, close_tail=False):
     """Full 28-day windows; uncovered ranges include internal gaps for steps >28."""
     MonthlyReplayConfig(step_days=step_days)
+    if type(close_tail) is not bool:
+        raise ValueError('close_tail must be bool')
     start, end = _date(start_date), _date(end_date)
     if start > end:
         raise ValueError('start_date must not exceed end_date')
@@ -70,6 +72,15 @@ def plan_monthly_windows(start_date, end_date, *, step_days=14):
         windows.append(dict(id=f'{first}_{last}', start_date=str(first), end_date=str(last), week_ids=weeks))
         covered.update(_days(first, 28))
         first += timedelta(days=step_days)
+    tail_window_id = None
+    if close_tail and windows and _date(windows[-1]['end_date']) < end:
+        if (end - start).days % 7 != 6:
+            raise ValueError('Tail closure requires a whole-week calendar range')
+        first = end - timedelta(days=27)
+        weeks = [f'{first + timedelta(days=i)}_{first + timedelta(days=i+6)}' for i in (0, 7, 14, 21)]
+        tail_window_id = f'{first}_{end}'
+        windows.append(dict(id=tail_window_id, start_date=str(first), end_date=str(end), week_ids=weeks))
+        covered.update(_days(first, 28))
     uncovered, cursor = [], start
     while cursor <= end:
         if str(cursor) in covered:
@@ -79,7 +90,10 @@ def plan_monthly_windows(start_date, end_date, *, step_days=14):
         while cursor <= end and str(cursor) not in covered:
             cursor += timedelta(days=1)
         uncovered.append(dict(start_date=str(first), end_date=str(cursor - timedelta(days=1))))
-    return dict(windows=windows, uncovered_date_ranges=uncovered)
+    result = dict(windows=windows, uncovered_date_ranges=uncovered)
+    if tail_window_id is not None:
+        result['tail_window_id'] = tail_window_id
+    return result
 
 
 def _json(value):

@@ -1,4 +1,4 @@
-"""Merge new monthly windows in pairs by default, with explicit legacy mode."""
+"""Merge monthly windows singly after a two-window bootstrap by default."""
 from dataclasses import dataclass
 import argparse
 import copy
@@ -26,7 +26,7 @@ class ProjectEvolutionConfig:
     monthly_step_days: int = 14
     timeout_seconds: int = 1800
     finalize_tail: bool = False
-    merge_mode: str = 'legacy'
+    merge_mode: str = 'incremental_single'
     max_corrections: int = 5
     max_regenerations: int = 3
 
@@ -257,7 +257,7 @@ def main(argv=None):
     parser.add_argument('--timeout-seconds', type=int, default=1800)
     parser.add_argument('--agent-path', default='/example/baseline/ClaudeCode.js')
     parser.add_argument('--prepare-only', action='store_true')
-    parser.add_argument('--merge-mode', choices=('incremental_pairs', 'incremental_single', 'legacy'), default='incremental_pairs')
+    parser.add_argument('--merge-mode', choices=('incremental_pairs', 'incremental_single', 'legacy'), default='incremental_single')
     parser.add_argument('--finalize-tail', action='store_true',
                         help='Finalize a remaining bridge and new window after a committed batch')
     parser.add_argument('--nodes-file', help='Explicit raw node JSONL catalog for reference-only monthly inputs')

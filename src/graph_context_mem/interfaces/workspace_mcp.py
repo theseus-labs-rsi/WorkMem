@@ -93,13 +93,24 @@ def _call(service, trace_writer, method, arguments):
     # locals() includes these closed-over implementation objects; never log them.
     arguments = {key: value for key, value in arguments.items()
         if key not in {'service', 'trace_writer'}}
+    cutoff=getattr(trace_writer,'as_of',None)
+    if cutoff is not None and 'as_of' in arguments:
+        requested=arguments.get('as_of')
+        if requested is not None:
+            from datetime import date
+            if date.fromisoformat(requested).isoformat()!=requested:raise ValueError('as_of must be YYYY-MM-DD')
+        arguments['as_of']=min(requested,cutoff) if requested else cutoff
     return trace_writer.call(method, arguments, lambda: getattr(service, method)(**arguments))
 
 
-def create_server(service, trace_dir=None, turn_id=None) -> MCPServer:
+def create_server(service, trace_dir=None, turn_id=None, as_of=None) -> MCPServer:
     """Expose workspace navigation and persistent-vector tools with flat inputs."""
     server = MCPServer('Replay Workspace')
     trace_writer = PrivateTraceWriter(trace_dir, turn_id)
+    if as_of is not None:
+        from datetime import date
+        if date.fromisoformat(as_of).isoformat()!=as_of:raise ValueError('as_of must be YYYY-MM-DD')
+    trace_writer.as_of=as_of
     workspace_root = getattr(getattr(service, 'snapshot', None), 'root', None)
     if (trace_writer.directory is not None and isinstance(workspace_root, (str, Path)) and
             trace_writer.directory.is_relative_to(Path(workspace_root).expanduser().resolve())):
@@ -168,10 +179,10 @@ def create_server(service, trace_dir=None, turn_id=None) -> MCPServer:
         window_match: WindowMatch = 'overlap') -> dict[str, Any]:
         return _call(service, trace_writer, 'get_lineage', locals())
 
-    @server.tool(description='Start a task by browsing the project catalog. Defaults to the highest available project layer; follow next_cursor for all projects.', structured_output=True)
-    def list_projects(level: Level | None = None, start_date: str | None = None, end_date: str | None = None,
-        within_ref: str | None = None, limit: Limit = 50, cursor: str | None = None,
-        max_chars: Budget = 50000, as_of: str | None = None,
+    @server.tool(description='Start with list_projects() to get ALL eligible projects at the highest available layer in one compact catalog (id, title, brief summary). Omit limit/max_chars/cursor for full catalog. Explicit pagination or detail view retains bounded pages.', structured_output=True)
+    def list_projects(level: Level | None = None, view: Literal['compact','detail'] = 'compact', start_date: str | None = None, end_date: str | None = None,
+        within_ref: str | None = None, limit: Limit | None = None, cursor: str | None = None,
+        max_chars: Budget | None = None, as_of: str | None = None,
         window_match: WindowMatch = 'overlap') -> dict[str, Any]:
         return _call(service, trace_writer, 'list_projects', locals())
 
@@ -185,7 +196,7 @@ def create_server(service, trace_dir=None, turn_id=None) -> MCPServer:
 
     @server.tool(description='Read project source nodes; ambiguous names return project candidates.', structured_output=True)
     def list_project_nodes(project_id: str | None = None, project_name: str | None = None,
-        level: Level | None = None, query: str = '', mode: SearchMode = 'lexical',
+        level: Level | None = None, query: str = '', mode: SearchMode = 'lexical', view: Literal['compact','detail'] = 'compact',
         node_types: list[str] | None = None, include_raw: StrictBool = False, raw_max_chars: Budget = 4000,
         start_date: str | None = None, end_date: str | None = None, within_ref: str | None = None,
         limit: Limit = 10, cursor: str | None = None, max_chars: Budget = 8000,
@@ -221,10 +232,20 @@ def create_server(service, trace_dir=None, turn_id=None) -> MCPServer:
         return _call(service, trace_writer, 'get_neighbors', locals())
 
     @server.tool(description='Read the full original text/JSON by default. Set max_chars explicitly only for bounded pages. Oversized full sources return content_too_large, never a silent prefix.', structured_output=True)
-    def read_node_content(node_id: str, offset: Offset = 0, max_chars: Budget | None = None,
+    def read_node_content(node_id: str | None = None, ref: str | None = None, offset: Offset = 0, max_chars: Budget | None = None,
         format: Literal['text', 'json'] = 'text', section_id: str | None = None,
         as_of: str | None = None) -> dict[str, Any]:
         return _call(service, trace_writer, 'read_node_content', locals())
+
+    @server.tool(description='Read multiple original nodes with bounded output. Follow next_cursor with unchanged node_ids, max_chars and as_of until null; items identify exact node/body offsets, not summaries.',structured_output=True)
+    def read_node_contents(node_ids: Annotated[list[str],Field(min_length=1,max_length=20)],
+        cursor: str | None = None,max_chars: Budget = 24000,as_of: str | None = None) -> dict[str,Any]:
+        return _call(service,trace_writer,'read_node_contents',locals())
+
+    @server.tool(description='Browse or search all original text sections of a node, including sections beyond the first twenty. Previews are not full evidence; follow returned read action.',structured_output=True)
+    def list_node_sections(node_id: str | None = None,ref: str | None = None,query: str = '',
+        limit: Limit = 50,cursor: str | None = None,max_chars: Budget = 8000,as_of: str | None = None) -> dict[str,Any]:
+        return _call(service,trace_writer,'list_node_sections',locals())
 
     @server.tool(description='Search prebuilt persistent vectors across full source chunks and hierarchical summaries; returns exact evidence and navigation references. Does not embed documents at query time.',structured_output=True)
     def search_vectors(query: str, kinds: list[Literal['node_chunk','node_summary','node_top_summary','day_summary','week_summary','month_summary','project','memory']] | None = None,
@@ -246,6 +267,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--workspace', default=os.environ.get('GRAPH_CONTEXT_REPLAY_WORKSPACE'))
     parser.add_argument('--dataset', default=None)
     parser.add_argument('--enable-embedding', action='store_true', help='Explicitly enable embedding requests')
+    parser.add_argument('--as-of',default=None,help='Task visibility cutoff; tools may narrow but cannot relax it')
     parser.add_argument('--trace-dir', type=Path, default=None)
     parser.add_argument('--vector-index',type=Path,default=None)
     parser.add_argument('--final-store',type=Path,default=os.environ.get('GRAPH_CONTEXT_FINAL_STORE'))
@@ -260,7 +282,7 @@ def main(argv: list[str] | None = None) -> None:
     service = ReplayWorkspaceService(Path(args.workspace), dataset=args.dataset, embedding_provider=provider,
         vector_path=args.vector_index,final_store=args.final_store)
     create_server(service, trace_dir=args.trace_dir,
-        turn_id=os.environ.get('GRAPH_CONTEXT_TURN_ID')).run('stdio')
+        turn_id=os.environ.get('GRAPH_CONTEXT_TURN_ID'),as_of=args.as_of).run('stdio')
 
 
 

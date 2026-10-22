@@ -58,7 +58,8 @@ def invalidate_monthly_replay(workspace, reason):
 
 def _plan(manifest, config):
     weeks = manifest['weeks']
-    return plan_monthly_windows(weeks[0]['start_date'], weeks[-1]['end_date'], step_days=config.step_days)
+    return plan_monthly_windows(weeks[0]['start_date'], weeks[-1]['end_date'], step_days=config.step_days,
+                                close_tail=manifest.get('monthly_tail_closure', False))
 
 
 def _resolve_week_index(value, members):
@@ -133,7 +134,13 @@ def _lower_inputs(root, manifest, daily_nodes, daily_edges, window):
             'edges': [relations[k] for k in sorted(relations)]}
 
 
+def _semantic_inputs(inputs):
+    # Controller-added identity metadata does not change the weekly evidence.
+    return {**inputs,'weeks':[{k:v for k,v in w.items() if k!='project_ids'} for w in inputs['weeks']]}
+
+
 def _fingerprint(inputs, config, signature, prompt=None):
+    inputs=_semantic_inputs(inputs)
     return digest({'format': 'calendar-monthly-v1', 'inputs': inputs, 'config': asdict(config),
                    'agent': signature, 'prompt': callable_source_identity(build_monthly_prompt) if prompt is None else prompt})
 
@@ -240,7 +247,7 @@ def _current_months(root, manifest, daily_nodes, daily_edges):
             raise ValueError(f'Monthly Replay not successful/current: {window["id"]}')
         inputs = _lower_inputs(root, manifest, daily_nodes, daily_edges, window)
         binding, value, _ = _cached(root, window)
-        if (binding['inputs'] != inputs or binding['config'] != asdict(config)
+        if (_semantic_inputs(binding['inputs']) != _semantic_inputs(inputs) or binding['config'] != asdict(config)
                 or binding['fingerprint'] != _fingerprint(inputs, config, binding['agent'])
                 or record.get('fingerprint') != binding['fingerprint']
                 or compact_replay(read_object(root / f'replay-{window["id"]}.json')) != compact_replay(value)):
@@ -248,7 +255,10 @@ def _current_months(root, manifest, daily_nodes, daily_edges):
         resolved = materialize_replay(value, index_nodes(n for w in inputs['weeks'] for n in w['nodes']))
         values.append(resolved)
         metadata.append({**window, 'status': 'passed' if resolved['nodes'] else 'empty'})
-    return values, {'windows': metadata}, config, plan['uncovered_date_ranges']
+    run_metadata = {'windows': metadata}
+    if plan.get('tail_window_id'):
+        run_metadata['tail_window_id'] = plan['tail_window_id']
+    return values, run_metadata, config, plan['uncovered_date_ranges']
 
 
 def replay_workspace_months(workspace, *, agent=None, config=None, window_limit=None,

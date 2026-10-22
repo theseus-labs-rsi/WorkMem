@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -159,7 +160,7 @@ def _execute_attempt(run,task,attempt,environment,key,remaining,runner):
 
 def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_seconds=1800,
                         agent_path=DEFAULT_AGENT_PATH,enable_embedding=False,min_original_nodes=1,env=None,process_runner=None,
-                        tool_policy='replay_workspace',enforce_evidence_protocol=False,prompt_language='en'):
+                        tool_policy='replay_workspace',enforce_evidence_protocol=False,prompt_language='en',as_of=None,task_context=None):
     started=time.monotonic()
     if type(enforce_evidence_protocol) is not bool:raise ValueError('enforce_evidence_protocol must be boolean')
     if tool_policy not in (None,'replay_mcp_only','replay_workspace'):raise ValueError('Invalid tool_policy')
@@ -184,7 +185,12 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
     model=environment.get('ARK_GENERATION_MODEL','example-model')
     compatible=environment.get('ARK_ANTHROPIC_BASE_URL','https://provider.invalid/api/compatible')
     config=GenerationConfig(compatible,model,key,max_input_chars=int(environment.get('ARK_GENERATION_MAX_INPUT_CHARS','262144')))
-    check_input_chars(system_instructions,query,config.max_input_chars)
+    mandatory_query=query
+    if as_of is not None:
+        from datetime import date
+        if date.fromisoformat(as_of).isoformat()!=as_of:raise ValueError('as_of must be YYYY-MM-DD')
+        mandatory_query+='\n\nTask visibility cutoff (as_of): '+as_of
+    check_input_chars(system_instructions,mandatory_query,config.max_input_chars)
     agent=Path(agent_path).expanduser().resolve(strict=True)
     source=Path(workspace).expanduser().resolve(strict=True)
     state=Path(environment.get('XDG_STATE_HOME') or os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
@@ -197,20 +203,34 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
         raise ValueError('run output must be outside the source worktree')
     service=ReplayWorkspaceService(source,dataset=dataset)
     overview=service.get_index_overview()
+    from graph_context_mem.agent.context import prepare_task_context,task_prompt,notes_template
+    context_started=time.monotonic()
+    context_budget=min(config.max_input_chars//16,max(0,config.max_input_chars-len(system_instructions)-len(mandatory_query)-300))
+    task_context_data=prepare_task_context(service,query,max_chars=context_budget,as_of=as_of,task_context=task_context)
+    actual_prompt=task_prompt(mandatory_query,task_context_data,language=prompt_language)
+    if len(system_instructions)+len(actual_prompt)>config.max_input_chars:
+        actual_prompt=mandatory_query
+        task_context_data={'evidence_status':'not_injected_input_limit','snapshot_id':service.snapshot.snapshot_id,'as_of':as_of,'memory':[]}
+    context_seconds=round(time.monotonic()-context_started,6)
     output.mkdir(parents=True,exist_ok=True)
     run=Path(tempfile.mkdtemp(prefix=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-'),dir=output))
     private=run/'.agent';private.mkdir(mode=0o700)
     task_workspace=run/'workspace';task_workspace.mkdir(mode=0o700)
+    initial_notes=None
+    if tool_policy=='replay_workspace':
+        _write(task_workspace/'WORK_NOTES.md',notes_template(query,language=prompt_language),key)
+        initial_notes=hashlib.sha256((task_workspace/'WORK_NOTES.md').read_bytes()).hexdigest()
     traces=run/'traces';traces.mkdir(mode=0o700)
     args=['-m','graph_context_mem.replay_workspace_mcp','--workspace',str(source),
           '--dataset',service.snapshot.dataset,'--trace-dir',str(traces)]
     if enable_embedding:args.append('--enable-embedding')
+    if as_of is not None:args.extend(['--as-of',as_of])
     server_env={'PYTHONPATH':str(PROJECT_ROOT/'src'),'PYTHONDONTWRITEBYTECODE':'1',
         'ARK_GENERATION_MAX_INPUT_CHARS':str(config.max_input_chars)}
     if enable_embedding:
         for name in ('ARK_API_KEY','ARK_OPENAI_BASE_URL','ARK_EMBEDDING_MODEL','ARK_EMBEDDING_MAX_INPUT_CHARS'):
             if name in environment:server_env[name]='${'+name+'}'
-    task={'id':run.name,'name':'Replay Workspace Task','prompt':query,'cwd':str(task_workspace),
+    task={'id':run.name,'name':'Replay Workspace Task','prompt':actual_prompt,'cwd':str(task_workspace),
         'runtimeEnvironment':{'HOME':str(run),'CLAUDE_CONFIG_DIR':str(run/'.claude')},
         'timeout':timeout_seconds,'strictMcpConfig':True,'settingSources':[],
         'systemPrompt':{'type':'preset','preset':'claude_code','append':system_instructions},
@@ -219,6 +239,7 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
     if tool_policy is not None:task['toolPolicy']=tool_policy
     _write(private/'task.json',{'tasks':[task]},key)
     _write(run/'query.txt',query,key);_write(run/'system-prompt.txt',system_instructions,key)
+    _write(run/'task-prompt.txt',actual_prompt,key);_write(run/'task-context.json',task_context_data,key)
     _write(run/'index-overview.json',overview,key)
     for alias in ('OPUS','SONNET','HAIKU'):environment[f'ANTHROPIC_DEFAULT_{alias}_MODEL']=model
     environment['PYTHONDONTWRITEBYTECODE']='1'
@@ -228,7 +249,9 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
     result={'status':'running','run_dir':str(run),'dataset':service.snapshot.dataset,
         'snapshot_id':service.snapshot.snapshot_id,'levels':overview['levels'],'model':model,
         'started_at':datetime.now(timezone.utc).isoformat(),'task_workspace':str(task_workspace),
-        'protocol_enforcement_enabled':enforce_evidence_protocol,'prompt_language':prompt_language}
+        'protocol_enforcement_enabled':enforce_evidence_protocol,'prompt_language':prompt_language,
+        'context_preparation_seconds':context_seconds,'candidate_memory_count':len(task_context_data.get('memory',[])),'as_of':as_of,
+        'notes_initialized_by_framework':initial_notes is not None}
     if tool_policy is not None:result['tool_policy']=tool_policy
     _write(run/'result.json',result,key)
     task_report={};task_reports=[];model_started=time.monotonic();result['attempts']=[]
@@ -242,7 +265,7 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
             suffix='' if attempt==0 else f'-correction-{attempt}'
             result['attempts'].append({'attempt':attempt,'report_path':str(private/f'report{suffix}.json'),'status':'running'})
             task_reports.append({})
-            prior_trace_files={p:p.stat().st_mtime_ns for p in traces.glob('*.json')}
+            prior_trace_files={p:(p.stat().st_mtime_ns,hashlib.sha256(p.read_bytes()).hexdigest()) for p in traces.glob('*.json')}
             process,task_report,report_path=_execute_attempt(run,{**active_task,'_runtime_path':str(agent)},attempt,
                 environment,key,remaining,process_runner or _process)
             task_reports[-1]=task_report
@@ -252,12 +275,14 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
             if not answer:raise RuntimeError('Agent report contains no final answer')
             completed=_completed_traces(traces,service.snapshot.snapshot_id)
             if enforce_evidence_protocol and not any(x.get('tool')=='get_index_overview' for x in completed):raise RuntimeError('Agent did not successfully inspect the selected workspace MCP')
-            originals=sorted({x['input']['node_id'] for x in completed if x.get('tool')=='read_node_content'
-                and isinstance(x.get('output',{}).get('content'),str) and x['output']['content'].strip()})
+            original_pages=[x.get('output',{}) for x in completed if x.get('tool')=='read_node_content']
+            original_pages.extend(p for x in completed if x.get('tool')=='read_node_contents' for p in x.get('output',{}).get('items',[]))
+            originals=sorted({p['node_id'] for p in original_pages if isinstance(p.get('node_id'),str)
+                and isinstance(p.get('content'),str) and p['content'].strip()})
             result['evidence']={'minimum_original_nodes':min_original_nodes,'original_node_count':len(originals),'original_node_ids':originals,
                 'enforced':enforce_evidence_protocol}
             current_traces=[json.loads(p.read_text(encoding='utf8')) for p in traces.glob('*.json')
-                if p not in prior_trace_files or p.stat().st_mtime_ns!=prior_trace_files[p]]
+                if p not in prior_trace_files or (p.stat().st_mtime_ns,hashlib.sha256(p.read_bytes()).hexdigest())!=prior_trace_files[p]]
             first=min(current_traces,key=lambda t:(t.get('started_at',''),t.get('sequence',0))) if current_traces else None
             catalog_first=bool(first and first.get('tool')=='list_projects' and first.get('state')=='completed')
             result['project_catalog']={'first_historical_tool':first.get('tool') if first else None,
@@ -299,6 +324,13 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
         _write(private/'failure.json',{'error':str(error),'error_type':type(error).__name__,'traceback':traceback.format_exc()},key)
         if isinstance(error,KeyboardInterrupt):raise
     finally:
+        notes_path=task_workspace/'WORK_NOTES.md'
+        try:
+            result['notes_updated_by_agent']=bool(initial_notes and notes_path.is_file() and not notes_path.is_symlink()
+                and hashlib.sha256(notes_path.read_bytes()).hexdigest()!=initial_notes)
+        except OSError:
+            result['notes_updated_by_agent']=False
+            result['notes_diagnostic']='Cannot inspect final notes'
         result.update(elapsed_seconds=round(time.monotonic()-started,6),agent_process_seconds=round(time.monotonic()-model_started,6),
             finished_at=datetime.now(timezone.utc).isoformat(),artifact_diagnostics=[])
         for label,operation in (
