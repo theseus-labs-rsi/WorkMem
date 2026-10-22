@@ -10,7 +10,7 @@ from graph_context_mem.common.node_text import NODE_TEXT_LAYOUT, NODE_TEXT_SECTI
 
 STAGES = ('node', 'day', 'week', 'month', 'merge', 'final')
 KINDS = ('node_chunk', 'node_summary', 'node_top_summary', 'day_summary',
-         'week_summary', 'month_summary', 'project', 'memory')
+         'week_summary', 'month_summary', 'final_summary', 'project', 'memory')
 
 
 def canonical(value):
@@ -26,6 +26,7 @@ class VectorConfig:
     chunk_chars: int = 3000
     overlap_chars: int = 0
     node_text_layout: str = NODE_TEXT_LAYOUT
+    document_schema: str = 'all-derived-v3'
 
     def __post_init__(self):
         if (type(self.chunk_chars) is not int or self.chunk_chars < 1 or
@@ -33,6 +34,8 @@ class VectorConfig:
             raise ValueError('chunk_chars must be positive and overlap_chars in [0, chunk_chars)')
         if self.node_text_layout != NODE_TEXT_LAYOUT:
             raise ValueError('Unsupported node text layout')
+        if self.document_schema != 'all-derived-v3':
+            raise ValueError('Unsupported vector document schema')
 
 
 def chunks(text, config):
@@ -102,7 +105,8 @@ def vector_documents(snapshot, *, config=VectorConfig(), stage='final'):
             refs[record['ref']] = link(record, 'source_record')
         version = digest([kind, record['id'], section_id, content])
         for start, end, part in chunks(content, config):
-            ident = digest([snapshot.dataset, kind, record['id'], section_id, version, start, end])
+            ident = digest([snapshot.dataset, record['ref'], record['level'], kind,
+                            record['id'], section_id, version, start, end])
             raw = kind == 'node_chunk'
             read = {'tool':'read_node_content', 'arguments':{
                 'node_id':node, 'format':'text', 'section_id':section_id, 'offset':start}}
@@ -114,7 +118,7 @@ def vector_documents(snapshot, *, config=VectorConfig(), stage='final'):
                 section_id=section_id, start_offset=start, end_offset=end, text=part,
                 title=record.get('title',''), start_date=record['start_date'], end_date=record['end_date'],
                 available_from=record.get('available_from',record['end_date']),
-                status=record.get('status','published'), memory_kind=record.get('memory_kind'),
+                status=record.get('status','active' if record['kind'] == 'memory' else 'published'), memory_kind=record.get('memory_kind'),
                 links=sorted(refs.values(),key=lambda l:(l['level'],l['kind'],l['id'])), read=read)
             if raw:
                 document.update(text_layout=NODE_TEXT_LAYOUT,
@@ -131,11 +135,12 @@ def vector_documents(snapshot, *, config=VectorConfig(), stage='final'):
                     yield from passages(record,'node_summary',f'/summary/{i}',text(value),node=ident)
                 yield from passages(record,'node_top_summary','/top_summary',
                     text(node.get('top_summary',node.get('topsummary',''))),node=ident)
-        elif record['kind'] == 'window' and record['level'] in {'day','week','month'}:
-            threshold = {'day':2,'week':3,'month':4}[record['level']]
+        elif record['kind'] in {'window', 'summary'} and record['level'] in {'day','week','month','final'}:
+            threshold = {'day':2,'week':3,'month':4,'final':5}[record['level']]
             if upto >= threshold:
                 yield from passages(record,record['level']+'_summary','/summary',record.get('summary',''))
-        elif upto >= 5 and record['level'] == 'final' and record['kind'] in {'project','memory'}:
+        elif record['kind'] in {'project', 'memory'} and upto >= {
+                'day': 2, 'week': 3, 'month': 4, 'final': 5}.get(record['level'], 5):
             content = record.get('summary','')
             if record['kind'] == 'project':
                 content = record.get('title','') + '\n' + content

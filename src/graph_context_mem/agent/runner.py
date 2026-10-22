@@ -20,10 +20,21 @@ from graph_context_mem.providers.generation import GenerationConfig, check_input
 from graph_context_mem.agent.native_trace import save_native_trace_index
 from graph_context_mem.retrieval.service import ReplayWorkspaceService
 from graph_context_mem.agent.prompt import AGENT_INSTRUCTIONS, get_agent_instructions
+from graph_context_mem.agent.context_tools_prompt import get_four_tool_instructions
 from graph_context_mem.common.paths import PROJECT_ROOT
 
 DEFAULT_AGENT_PATH='/example/baseline/ClaudeCode.js'
+AGENT_INSTRUCTIONS = get_four_tool_instructions('en')
 USAGE_FIELDS=('input_tokens','output_tokens','cache_creation_input_tokens','cache_read_input_tokens')
+
+
+def _original_pages(completed):
+    pages = [x.get('output', {}) for x in completed if x.get('tool') == 'read_node_content']
+    pages.extend(p for x in completed if x.get('tool') == 'read_node_contents'
+                 for p in x.get('output', {}).get('items', []))
+    pages.extend(p for x in completed if x.get('tool') == 'read'
+                 for p in x.get('output', {}).get('items', []) if p.get('content_type') == 'original')
+    return pages
 
 
 def _redact(value,key):
@@ -165,7 +176,7 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
     if type(enforce_evidence_protocol) is not bool:raise ValueError('enforce_evidence_protocol must be boolean')
     if tool_policy not in (None,'replay_mcp_only','replay_workspace'):raise ValueError('Invalid tool_policy')
     tool_policy=tool_policy or 'replay_workspace'
-    system_instructions=get_agent_instructions(prompt_language)
+    system_instructions=get_four_tool_instructions(prompt_language)
     if tool_policy=='replay_mcp_only' and prompt_language=='zh':
         system_instructions+='\n基准工具边界：仅提供只读 replay-workspace MCP 工具。'+\
             '不要尝试文件、Shell、网络或子 Agent 工具。没有文件工具时，在会话中记录覆盖情况，不要写 WORK_NOTES.md。'+\
@@ -201,7 +212,15 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
     PrivateTraceWriter(output/'traces')
     if output==PROJECT_ROOT or PROJECT_ROOT in output.parents:
         raise ValueError('run output must be outside the source worktree')
-    service=ReplayWorkspaceService(source,dataset=dataset)
+    provider = None
+    if enable_embedding:
+        from graph_context_mem.providers.embeddings import EmbeddingConfig, OpenAICompatibleEmbeddingProvider
+        provider = OpenAICompatibleEmbeddingProvider(EmbeddingConfig(
+            api_key=key, base_url=environment.get('ARK_OPENAI_BASE_URL', 'https://provider.invalid/api/v3'),
+            model=environment.get('ARK_EMBEDDING_MODEL', 'example-model'),
+            max_input_chars=int(environment.get('ARK_EMBEDDING_MAX_INPUT_CHARS', '262144'))))
+    service=ReplayWorkspaceService(source,dataset=dataset,embedding_provider=provider,
+        vector_path=environment.get('GRAPH_CONTEXT_VECTOR_INDEX'),final_store=environment.get('GRAPH_CONTEXT_FINAL_STORE'))
     overview=service.get_index_overview()
     from graph_context_mem.agent.context import prepare_task_context,task_prompt,notes_template
     context_started=time.monotonic()
@@ -215,6 +234,8 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
     output.mkdir(parents=True,exist_ok=True)
     run=Path(tempfile.mkdtemp(prefix=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-'),dir=output))
     private=run/'.agent';private.mkdir(mode=0o700)
+    from graph_context_mem.agent.runtime import prepare_runtime
+    runtime = prepare_runtime(agent, private)
     task_workspace=run/'workspace';task_workspace.mkdir(mode=0o700)
     initial_notes=None
     if tool_policy=='replay_workspace':
@@ -230,6 +251,8 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
     if enable_embedding:
         for name in ('ARK_API_KEY','ARK_OPENAI_BASE_URL','ARK_EMBEDDING_MODEL','ARK_EMBEDDING_MAX_INPUT_CHARS'):
             if name in environment:server_env[name]='${'+name+'}'
+    for name in ('GRAPH_CONTEXT_VECTOR_INDEX', 'GRAPH_CONTEXT_FINAL_STORE'):
+        if name in environment:server_env[name]='${'+name+'}'
     task={'id':run.name,'name':'Replay Workspace Task','prompt':actual_prompt,'cwd':str(task_workspace),
         'runtimeEnvironment':{'HOME':str(run),'CLAUDE_CONFIG_DIR':str(run/'.claude')},
         'timeout':timeout_seconds,'strictMcpConfig':True,'settingSources':[],
@@ -266,7 +289,7 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
             result['attempts'].append({'attempt':attempt,'report_path':str(private/f'report{suffix}.json'),'status':'running'})
             task_reports.append({})
             prior_trace_files={p:(p.stat().st_mtime_ns,hashlib.sha256(p.read_bytes()).hexdigest()) for p in traces.glob('*.json')}
-            process,task_report,report_path=_execute_attempt(run,{**active_task,'_runtime_path':str(agent)},attempt,
+            process,task_report,report_path=_execute_attempt(run,{**active_task,'_runtime_path':str(runtime)},attempt,
                 environment,key,remaining,process_runner or _process)
             task_reports[-1]=task_report
             result['attempts'][-1].update(report_path=report_path,status=task_report.get('status'))
@@ -274,9 +297,9 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
             answer=_final_answer(task_report)
             if not answer:raise RuntimeError('Agent report contains no final answer')
             completed=_completed_traces(traces,service.snapshot.snapshot_id)
-            if enforce_evidence_protocol and not any(x.get('tool')=='get_index_overview' for x in completed):raise RuntimeError('Agent did not successfully inspect the selected workspace MCP')
-            original_pages=[x.get('output',{}) for x in completed if x.get('tool')=='read_node_content']
-            original_pages.extend(p for x in completed if x.get('tool')=='read_node_contents' for p in x.get('output',{}).get('items',[]))
+            if enforce_evidence_protocol and not any(x.get('tool')=='get_index_overview' or
+                x.get('tool')=='browse' and x.get('output',{}).get('overview') for x in completed):raise RuntimeError('Agent did not successfully inspect the selected workspace MCP')
+            original_pages=_original_pages(completed)
             originals=sorted({p['node_id'] for p in original_pages if isinstance(p.get('node_id'),str)
                 and isinstance(p.get('content'),str) and p['content'].strip()})
             result['evidence']={'minimum_original_nodes':min_original_nodes,'original_node_count':len(originals),'original_node_ids':originals,
@@ -284,14 +307,15 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
             current_traces=[json.loads(p.read_text(encoding='utf8')) for p in traces.glob('*.json')
                 if p not in prior_trace_files or (p.stat().st_mtime_ns,hashlib.sha256(p.read_bytes()).hexdigest())!=prior_trace_files[p]]
             first=min(current_traces,key=lambda t:(t.get('started_at',''),t.get('sequence',0))) if current_traces else None
-            catalog_first=bool(first and first.get('tool')=='list_projects' and first.get('state')=='completed')
+            catalog_first=bool(first and first.get('state')=='completed' and
+                (first.get('tool')=='list_projects' or first.get('tool')=='browse' and first.get('output',{}).get('overview')))
             result['project_catalog']={'first_historical_tool':first.get('tool') if first else None,
                 'catalog_first':catalog_first,'attempt':attempt}
             # Advisory by default: record behavior without rejecting the answer,
             # forcing another turn, or injecting automatically selected sources.
             if not enforce_evidence_protocol or len(originals)>=min_original_nodes and catalog_first:break
             reasons=[]
-            if not catalog_first:reasons.append('The first historical tool must be a successful list_projects catalog browse')
+            if not catalog_first:reasons.append('The first historical tool must be a successful browse() of the root catalog')
             if len(originals)<min_original_nodes:reasons.append(f'Original evidence requirement not met: {len(originals)}/{min_original_nodes} distinct nodes successfully read')
             reason='; '.join(reasons)
             _write(private/f'evidence-check-{attempt}.json',{'error':reason,'evidence':result['evidence']},key)
@@ -300,10 +324,11 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
             if not isinstance(session,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,256}',session):raise RuntimeError('No valid session available for evidence correction')
             candidates=[]
             for event in completed:
-                for item in event.get('output',{}).get('items',[]):
+                output=event.get('output',{})
+                for item in output.get('items',[])+output.get('keyword_matches',[])+output.get('vector_supplements',[]):
                     for ident in ([item.get('id')] if item.get('kind')=='node' else item.get('evidence_node_ids',[])):
                         if ident and ident not in candidates and ident in getattr(service.snapshot,'nodes',{}):candidates.append(ident)
-            actions=[{'tool':'read_node_content','arguments':{'node_id':n}} for n in candidates[:max(2,min_original_nodes)]]
+            actions=[{'tool':'read','arguments':{'refs':[service._nodes[n]['ref']]}} for n in candidates[:max(2,min_original_nodes)]]
             active_task={**task,'resume':session,'prompt':
                 'Continue the original task in the same session. The controller rejected the draft: '+reason+'. '
                 'Failed reads do not count. Resolve actual canonical node cards, then successfully read original content. '
@@ -311,7 +336,7 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
                 'If these are not relevant, retrieve appropriate canonical nodes. Reading unrelated content merely to pass the count is not sufficient. '
                 'Follow continuation pages for key evidence, cover the requested periods and project phases, and revisit relevant pending branches. '
                 'Recheck facts, fix unsupported citations and write a new final answer satisfying the ORIGINAL user request. '
-                'The resumed MCP is a new process: FIRST call list_projects, then get_index_overview and use fresh cursors. '
+                'The resumed MCP is a new process: FIRST call browse() for the root catalog and use fresh cursors. '
                 'Read full originals by omitting max_chars; do not reuse an old cursor. Keep updating WORK_NOTES.md in the same task workspace when file tools are enabled.'}
         result.update(status='completed',answer=_redact(answer,key),mcp_completed_calls=len(completed),
             claude_session_id=task_report.get('claudeSessionId'))

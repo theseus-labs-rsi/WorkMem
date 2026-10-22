@@ -103,7 +103,7 @@ def _call(service, trace_writer, method, arguments):
     return trace_writer.call(method, arguments, lambda: getattr(service, method)(**arguments))
 
 
-def create_server(service, trace_dir=None, turn_id=None, as_of=None) -> MCPServer:
+def create_legacy_server(service, trace_dir=None, turn_id=None, as_of=None) -> MCPServer:
     """Expose workspace navigation and persistent-vector tools with flat inputs."""
     server = MCPServer('Replay Workspace')
     trace_writer = PrivateTraceWriter(trace_dir, turn_id)
@@ -260,6 +260,12 @@ def create_server(service, trace_dir=None, turn_id=None, as_of=None) -> MCPServe
         return _call(service,trace_writer,'get_vector_record',locals())
 
     return server
+
+
+def create_server(service, trace_dir=None, turn_id=None, as_of=None) -> MCPServer:
+    """New answering Agents receive exactly browse/search/read/expand."""
+    from graph_context_mem.interfaces.context_mcp import create_context_server
+    return create_context_server(service, trace_dir=trace_dir, turn_id=turn_id, as_of=as_of)
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -5,6 +5,11 @@ import re
 
 
 def prepare_task_context(service, query, *, max_chars, as_of=None, task_context=None):
+    from graph_context_mem.agent.candidate_context import prepare_context
+    return prepare_context(service, query, max_chars=max_chars, as_of=as_of, task_context=task_context)
+
+
+def prepare_legacy_task_context(service, query, *, max_chars, as_of=None, task_context=None):
     if as_of is not None and date.fromisoformat(as_of).isoformat()!=as_of:
         raise ValueError('as_of must be YYYY-MM-DD')
     result=dict(evidence_status='candidate_guidance_not_verified_facts',snapshot_id=service.snapshot.snapshot_id,
