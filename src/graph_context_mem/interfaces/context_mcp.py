@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from mcp.server import MCPServer
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 from graph_context_mem.retrieval.tools import ContextTools
 
 Level = Literal['final', 'month', 'week', 'day', 'node']
@@ -29,8 +29,8 @@ class TaskContext(BaseModel):
 class Scope(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     within: StrictStr | None = None
-    kinds: list[Kind] | None = None
-    levels: list[Level] | None = None
+    kinds: list[Kind] | None = Field(default=None, description='Record types, not time granularities. Use levels for final/month/week/day/node.')
+    levels: list[Level] | None = Field(default=None, description='Time/index layer. For original nodes include node or omit levels.')
     memory_kinds: list[MemoryKind] | None = None
     node_types: list[StrictStr] | None = None
     start_date: StrictStr | None = None
@@ -38,6 +38,13 @@ class Scope(BaseModel):
     as_of: StrictStr | None = None
     statuses: list[StrictStr] | None = None
     task_context: TaskContext | None = None
+
+    @field_validator('kinds', mode='before')
+    @classmethod
+    def no_temporal_kinds(cls, value):
+        if isinstance(value, list) and any(isinstance(v, str) and v in {'final', 'month', 'week', 'day'} for v in value):
+            raise ValueError('Time granularities belong in scope.levels, not scope.kinds; input was not changed')
+        return value
 
 
 def create_context_server(service, trace_dir=None, turn_id=None, as_of=None):

@@ -222,10 +222,14 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
     service=ReplayWorkspaceService(source,dataset=dataset,embedding_provider=provider,
         vector_path=environment.get('GRAPH_CONTEXT_VECTOR_INDEX'),final_store=environment.get('GRAPH_CONTEXT_FINAL_STORE'))
     overview=service.get_index_overview()
+    from graph_context_mem.retrieval.tools import ContextTools
+    transport_max_bytes = ContextTools(service,
+        transport_max_bytes=int(environment.get('GRAPH_CONTEXT_TOOL_MAX_BYTES', '24000'))).transport_max_bytes
     from graph_context_mem.agent.context import prepare_task_context,task_prompt,notes_template
     context_started=time.monotonic()
     context_budget=min(config.max_input_chars//16,max(0,config.max_input_chars-len(system_instructions)-len(mandatory_query)-300))
-    task_context_data=prepare_task_context(service,query,max_chars=context_budget,as_of=as_of,task_context=task_context)
+    task_context_data=prepare_task_context(service,query,max_chars=context_budget,as_of=as_of,
+        task_context=task_context,transport_max_bytes=transport_max_bytes)
     actual_prompt=task_prompt(mandatory_query,task_context_data,language=prompt_language)
     if len(system_instructions)+len(actual_prompt)>config.max_input_chars:
         actual_prompt=mandatory_query
@@ -251,7 +255,7 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
     if enable_embedding:
         for name in ('ARK_API_KEY','ARK_OPENAI_BASE_URL','ARK_EMBEDDING_MODEL','ARK_EMBEDDING_MAX_INPUT_CHARS'):
             if name in environment:server_env[name]='${'+name+'}'
-    for name in ('GRAPH_CONTEXT_VECTOR_INDEX', 'GRAPH_CONTEXT_FINAL_STORE'):
+    for name in ('GRAPH_CONTEXT_VECTOR_INDEX', 'GRAPH_CONTEXT_FINAL_STORE', 'GRAPH_CONTEXT_TOOL_MAX_BYTES'):
         if name in environment:server_env[name]='${'+name+'}'
     task={'id':run.name,'name':'Replay Workspace Task','prompt':actual_prompt,'cwd':str(task_workspace),
         'runtimeEnvironment':{'HOME':str(run),'CLAUDE_CONFIG_DIR':str(run/'.claude')},
@@ -326,7 +330,9 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
             for event in completed:
                 output=event.get('output',{})
                 for item in output.get('items',[])+output.get('keyword_matches',[])+output.get('vector_supplements',[]):
-                    for ident in ([item.get('id')] if item.get('kind')=='node' else item.get('evidence_node_ids',[])):
+                    source_ids = [service.snapshot.records[r]['id'] for r in item.get('source_refs', [])
+                        if r in getattr(service.snapshot, 'records', {}) and service.snapshot.records[r]['kind']=='node']
+                    for ident in ([item.get('id')] if item.get('kind')=='node' else item.get('evidence_node_ids',[])+source_ids):
                         if ident and ident not in candidates and ident in getattr(service.snapshot,'nodes',{}):candidates.append(ident)
             actions=[{'tool':'read','arguments':{'refs':[service._nodes[n]['ref']]}} for n in candidates[:max(2,min_original_nodes)]]
             active_task={**task,'resume':session,'prompt':

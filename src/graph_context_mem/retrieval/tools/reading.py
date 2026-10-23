@@ -49,7 +49,7 @@ class Reading:
         base = 1000000001
         binding = self._binding(['read', refs, max_chars, format, self.as_of,
                                  [m['content_sha256'] for m, _ in bodies]])
-        position = self.service._position(cursor, binding, len(bodies) * base)
+        position = self._position(cursor, binding, len(bodies) * base)
         index, offset = divmod(position, base)
         if offset > len(bodies[index][1]):
             raise ValueError('Read cursor offset exceeds content')

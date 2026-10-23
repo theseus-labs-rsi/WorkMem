@@ -22,11 +22,12 @@ class Search:
         operation = ['search', query, scope, limit, max_chars]
         binding = self._binding(operation)
         if cursor is not None and binding not in self._search_cache:
-            raise ValueError('Search cursor expired; repeat search without cursor')
+            raise ValueError('CURSOR_RESTART_REQUIRED: search state expired or query/scope/budget changed; '
+                'repeat the intended search without cursor, preserving explicit scope and cutoff')
         if binding not in self._search_cache:
             self._search_cache[binding] = self._recall(query, scope)
         stream, diagnostics, degraded = self._search_cache[binding]
-        pos = self.service._position(cursor, binding, len(stream))
+        pos = self._position(cursor, binding, len(stream))
         out = self._base()
         out.pop('items')
         out.update(keyword_matches=[], vector_supplements=[], total_matches=len(stream),

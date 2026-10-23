@@ -10,10 +10,11 @@ def task_question(query):
     match = re.search(r'(?i)\bNow Answer the Question\s*:\s*', query)
     if match:
         return re.split(r'(?im)^\s*Answer\s*:\s*$', query[match.end():], maxsplit=1)[0].strip()
-    return query.strip()
+    match = re.fullmatch(r'\s*请完成以下任务[：:]\s*\n(.*?)\n\s*任务元数据[：:]\s*\n.*', query, re.S)
+    return match.group(1).strip() if match else query.strip()
 
 
-def prepare_context(service, query, *, max_chars, as_of=None, task_context=None):
+def prepare_context(service, query, *, max_chars, as_of=None, task_context=None, transport_max_bytes=None):
     _date(as_of, 'as_of')
     result = dict(evidence_status='candidate_guidance_not_verified_facts', snapshot_id=service.snapshot.snapshot_id,
                   as_of=as_of, memory=[], diagnostics=[], omitted_candidates=0)
@@ -50,19 +51,20 @@ def prepare_context(service, query, *, max_chars, as_of=None, task_context=None)
         if len(candidates) == 1:
             scope['within'] = candidates[0]['ref']
     try:
-        page = ContextTools(service, as_of=as_of).search(question, scope=scope, limit=4,
+        page = ContextTools(service, as_of=as_of, transport_max_bytes=transport_max_bytes).search(question, scope=scope, limit=4,
                                                        max_chars=min(50000, max(2000, max_chars)))
         result['diagnostics'] += page.get('diagnostics', [])
         result['more_memory_available'] = page.get('next_cursor') is not None
         seen = set()
         for card in page.get('keyword_matches', []) + page.get('vector_supplements', []):
-            identity = (card.get('memory_kind'), norm(card.get('summary', '')), encode(card.get('scope')))
+            identity = card.get('ref')
             if identity in seen:
                 result['omitted_candidates'] += 1
                 continue
             seen.add(identity)
             item = {k: card[k] for k in ('id', 'ref', 'summary', 'summary_truncated', 'memory_kind',
-                    'scope', 'status', 'evidence_node_ids', 'actions') if k in card}
+                    'scope', 'status', 'source_refs', 'source_count', 'sources_truncated',
+                    'group_count', 'variants', 'variants_truncated') if k in card}
             item.setdefault('scope', {})
             item.setdefault('status', 'active')
             item['applicability'] = 'candidate_check_scope_and_sources'

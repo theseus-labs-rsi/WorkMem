@@ -38,6 +38,8 @@ class Common:
         for field, allowed in [('kinds', RECORD_KINDS), ('levels', set(LEVELS)), ('memory_kinds', set(KINDS))]:
             _strings(scope.get(field), field)
             if scope.get(field) is not None and set(scope[field]) - allowed:
+                if field == 'kinds' and set(scope[field]).intersection({'final', 'month', 'week', 'day'}):
+                    raise ValueError('Time granularities belong in scope.levels, not scope.kinds; input was not changed')
                 raise ValueError('Unknown ' + field)
         for field in ('statuses', 'node_types'):
             _strings(scope.get(field), field)
@@ -151,19 +153,6 @@ class Common:
             raise ValueError('Duplicate refs')
         return [self._resolve(ref) for ref in refs]
 
-    def _actions(self, ref, *, browse=True, scope=None):
-        actions = {'read': {'tool': 'read', 'arguments': {'refs': [ref]}},
-                   'expand': {'tool': 'expand', 'arguments': {'refs': [ref]}}}
-        if browse:
-            actions['browse'] = {'tool': 'browse', 'arguments': {'ref': ref}}
-        if scope:
-            # Result selectors do not constrain cross-type navigation destinations.
-            boundary = {k: v for k, v in scope.items() if k not in {'kinds', 'levels', 'memory_kinds', 'statuses'}}
-            for name in ('browse', 'expand'):
-                if name in actions:
-                    actions[name]['arguments']['scope'] = deepcopy(boundary)
-        return actions
-
     def _card(self, record, scope):
         from .cards import record_card
         return record_card(self, record, scope)
@@ -179,6 +168,13 @@ class Common:
 
     def _binding(self, operation):
         return sha256(_json([operation, self.transport_max_bytes]).encode()).hexdigest()
+
+    def _position(self, cursor, binding, count):
+        try:
+            return self.service._position(cursor, binding, count)
+        except ValueError as error:
+            raise ValueError('CURSOR_RESTART_REQUIRED: invalid cursor or changed snapshot/query/scope/budget; '
+                'repeat the intended call without cursor, preserving explicit scope and cutoff') from error
 
     def _fits(self, value, max_chars):
         text = _json(value)
@@ -197,7 +193,7 @@ class Common:
         _int(limit, 'limit', maximum=50)
         _int(max_chars, 'max_chars')
         binding = self._binding(operation)
-        pos = self.service._position(cursor, binding, len(cards))
+        pos = self._position(cursor, binding, len(cards))
         out = {**self._base(), 'total_matches': len(cards), **(extras or {})}
         while pos < len(cards) and len(out['items']) < limit:
             following = self.service._cursor(binding, pos + 1) if pos + 1 < len(cards) else None

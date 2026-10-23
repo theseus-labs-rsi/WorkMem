@@ -4,9 +4,10 @@ import json
 import re
 
 
-def prepare_task_context(service, query, *, max_chars, as_of=None, task_context=None):
+def prepare_task_context(service, query, *, max_chars, as_of=None, task_context=None, transport_max_bytes=None):
     from graph_context_mem.agent.candidate_context import prepare_context
-    return prepare_context(service, query, max_chars=max_chars, as_of=as_of, task_context=task_context)
+    return prepare_context(service, query, max_chars=max_chars, as_of=as_of, task_context=task_context,
+                           transport_max_bytes=transport_max_bytes)
 
 
 def prepare_legacy_task_context(service, query, *, max_chars, as_of=None, task_context=None):
