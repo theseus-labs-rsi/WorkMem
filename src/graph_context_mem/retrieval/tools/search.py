@@ -141,6 +141,8 @@ class Search:
                     card.update(vector_rank=vector_rank[ref], vector_score=semantic[ref]['score'],
                                 matches=deepcopy(matches[:3]), match_count=len(matches), matches_truncated=len(matches) > 3)
                 stream.append((channel, card))
+        from .grouping import group_memory_results
+        stream = group_memory_results(self, stream, scope)
         # Deduplication can leave long keyword-only runs. Re-interleave the two
         # independent queues so a per-channel page can always advance fairly.
         keyword = [item for item in stream if item[0] == 'keyword']
