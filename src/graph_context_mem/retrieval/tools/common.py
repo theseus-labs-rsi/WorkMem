@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import os
 from copy import deepcopy
 from hashlib import sha256
 
@@ -14,10 +15,18 @@ TASK_FIELDS = {'entities', 'project_ids', 'task_types', 'stage', 'deliverable_ty
 
 
 class Common:
-    def __init__(self, service, *, as_of=None):
+    def __init__(self, service, *, as_of=None, transport_max_bytes=None):
         _date(as_of, 'as_of')
         self.service = service
         self.as_of = as_of
+        if transport_max_bytes is None:
+            try:
+                transport_max_bytes = int(os.environ.get('GRAPH_CONTEXT_TOOL_MAX_BYTES', '24000'))
+            except ValueError:
+                raise ValueError('GRAPH_CONTEXT_TOOL_MAX_BYTES must be an integer') from None
+        if type(transport_max_bytes) is not int or not 1024 <= transport_max_bytes <= 40000:
+            raise ValueError('transport_max_bytes must be an integer in [1024, 40000]')
+        self.transport_max_bytes = transport_max_bytes
         self._search_cache = {}
 
     def _scope(self, scope):
@@ -156,13 +165,12 @@ class Common:
         return actions
 
     def _card(self, record, scope):
-        native = self.service._card(record, filters={'as_of': scope.get('as_of')})
-        keys = ('ref', 'id', 'title', 'kind', 'level', 'status', 'memory_kind', 'scope',
-                'summary', 'summary_truncated', 'time_range', 'node_id', 'evidence_node_ids',
-                'evidence_count', 'evidence_ids_truncated', 'origin_ref')
-        card = {k: deepcopy(native[k]) for k in keys if k in native}
-        card['actions'] = self._actions(record['ref'], scope=scope)
-        return card
+        from .cards import record_card
+        return record_card(self, record, scope)
+
+    def _source_refs(self, record, scope):
+        from .cards import source_refs
+        return source_refs(self, record, scope)
 
     def _base(self):
         out = self.service._envelope()
@@ -170,7 +178,20 @@ class Common:
         return out
 
     def _binding(self, operation):
-        return sha256(_json(operation).encode()).hexdigest()
+        return sha256(_json([operation, self.transport_max_bytes]).encode()).hexdigest()
+
+    def _fits(self, value, max_chars):
+        text = _json(value)
+        return len(text) <= max_chars and len(text.encode('utf8')) <= self.transport_max_bytes
+
+    def _budget_error(self, value, next_cursor=None):
+        text = _json(value)
+        # Oversized diagnostics/overview must not themselves defeat the delivery
+        # safeguard. Explicit errors carry counts and a restartable position.
+        return dict(dataset=self.service.snapshot.dataset, snapshot_id=self.service.snapshot.snapshot_id,
+            status='budget_too_small', items=[], truncated=True, next_cursor=next_cursor,
+            required_min_chars=len(text), required_min_bytes=len(text.encode('utf8')),
+            transport_max_bytes=self.transport_max_bytes)
 
     def _page(self, cards, operation, *, limit, cursor, max_chars, extras=None):
         _int(limit, 'limit', maximum=50)
@@ -182,17 +203,14 @@ class Common:
             following = self.service._cursor(binding, pos + 1) if pos + 1 < len(cards) else None
             trial = {**out, 'items': out['items'] + [cards[pos]], 'next_cursor': following,
                      'truncated': following is not None}
-            if len(_json(trial)) > max_chars:
+            if not self._fits(trial, max_chars):
                 if not out['items']:
-                    return {**out, 'status': 'budget_too_small', 'truncated': True,
-                            'required_min_chars': len(_json(trial)),
-                            'next_cursor': self.service._cursor(binding, pos)}
+                    return self._budget_error(trial, self.service._cursor(binding, pos))
                 break
             out = trial
             pos += 1
         out.update(next_cursor=self.service._cursor(binding, pos) if pos < len(cards) else None,
                    truncated=pos < len(cards))
-        if len(_json(out)) > max_chars:
-            return {**out, 'items': [], 'status': 'budget_too_small', 'truncated': True,
-                    'required_min_chars': len(_json(out))}
+        if not self._fits(out, max_chars):
+            return self._budget_error(out, self.service._cursor(binding, pos) if pos < len(cards) else None)
         return out

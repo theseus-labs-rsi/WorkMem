@@ -64,7 +64,7 @@ def create_context_server(service, trace_dir=None, turn_id=None, as_of=None):
                cursor: StrictStr | None = None, max_chars: Budget = 24000) -> dict[str, Any]:
         return invoke('search', dict(query=query, scope=scope, limit=limit, cursor=cursor, max_chars=max_chars))
 
-    @server.tool(description='Read exact refs: originals, derived records or passages. Omit max_chars for complete reads up to the model ceiling; follow next_cursor until null. content_type distinguishes originals, summaries and excerpts.', structured_output=True)
+    @server.tool(description='Read exact refs: originals, derived records or passages. Omit max_chars for the model character ceiling; responses are also byte-bounded. Follow next_cursor with unchanged refs/format/max_chars until null to obtain all content. content_type distinguishes originals, derived records and excerpts. source_refs point directly to originals.', structured_output=True)
     def read(refs: Refs, cursor: StrictStr | None = None, max_chars: Budget | None = None,
              format: Literal['text', 'json'] = 'text') -> dict[str, Any]:
         return invoke('read', dict(refs=refs, cursor=cursor, max_chars=max_chars, format=format))

@@ -12,8 +12,7 @@ class Navigation:
         records = self.service.snapshot.records
         extras = {}
         if ref is None and not scope.get('kinds') and not scope.get('levels') and not scope.get('within') and not scope.get('memory_kinds'):
-            cards = [dict(ref=self._handle('catalog', name=name), id=name, kind='catalog', title=name,
-                          actions={'browse': {'tool': 'browse', 'arguments': {'ref': self._handle('catalog', name=name), 'scope': scope}}})
+            cards = [dict(ref=self._handle('catalog', name=name), id=name, kind='catalog', title=name)
                      for name in ('projects', 'time', 'memory', 'nodes')]
             overview = self.service.get_index_overview()
             if scope:
@@ -51,8 +50,7 @@ class Navigation:
                     section_ref = self._handle('section', node_ref=record['ref'], section_id=section['id'])
                     cards.append(dict(ref=section_ref, id=section['id'], kind='section', level='node',
                         title=section['id'], chars=len(section['text']), summary=section['text'][:160],
-                        summary_truncated=len(section['text']) > 160,
-                        actions={'read': {'tool': 'read', 'arguments': {'refs': [section_ref]}}}))
+                        summary_truncated=len(section['text']) > 160))
                 return self._page(cards, operation, limit=limit, cursor=cursor, max_chars=max_chars)
             elif selected:
                 parent = selected.get('record')

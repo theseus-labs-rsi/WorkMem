@@ -41,8 +41,10 @@ class Reading:
             if kind == 'passage':
                 doc = value['document']
                 meta.update(source_ref=record['ref'], section_id=doc.get('section_id'),
-                            start_offset=doc['start_offset'], end_offset=doc['end_offset'],
-                            actions=self._actions(record['ref']))
+                            start_offset=doc['start_offset'], end_offset=doc['end_offset'])
+            if content_type == 'derived':
+                sources = self._source_refs(record, {'as_of': self.as_of})
+                meta.update(source_refs=sources[:2], source_count=len(sources), sources_truncated=len(sources) > 2)
             bodies.append((meta, text))
         base = 1000000001
         binding = self._binding(['read', refs, max_chars, format, self.as_of,
@@ -66,20 +68,19 @@ class Reading:
             remaining = len(text) - offset
             # Completion removes a signed cursor: size is not monotone there.
             complete = trial(remaining)
-            if len(_json(complete)) <= budget:
+            if self._fits(complete, budget):
                 out = complete
                 index, offset = index + 1, 0
                 continue
-            required = len(_json(trial(min(1, remaining))))
-            if required > budget:
+            minimum = trial(min(1, remaining))
+            if not self._fits(minimum, budget):
                 if not out['items']:
-                    return {**out, 'status': 'budget_too_small', 'truncated': True,
-                            'required_min_chars': required, 'next_cursor': self.service._cursor(binding, index * base + offset)}
+                    return self._budget_error(minimum, self.service._cursor(binding, index * base + offset))
                 break
             low, high = 0, len(text) - offset
             while low < high:
                 mid = (low + high + 1) // 2
-                if len(_json(trial(mid))) <= budget:
+                if self._fits(trial(mid), budget):
                     low = mid
                 else:
                     high = mid - 1

@@ -38,15 +38,15 @@ class Search:
             # Keep order/cursor identity stable; compact previews, never evidence.
             second = next(i for i in range(pos + 1, len(stream)) if stream[i][0] != stream[pos][0])
 
-            def reserved_size(values):
+            def reserved_page(values):
                 trial = {**out, 'keyword_matches': [], 'vector_supplements': [],
                          'next_cursor': self.service._cursor(binding, second + 1) if second + 1 < len(values) else None,
                          'truncated': second + 1 < len(values)}
                 for channel, card in values[pos:second + 1]:
                     trial['keyword_matches' if channel == 'keyword' else 'vector_supplements'].append(card)
-                return len(_json(trial))
+                return trial
 
-            if reserved_size(stream) > max_chars:
+            if not self._fits(reserved_page(stream), max_chars):
                 stream = deepcopy(stream)
                 for _, card in stream:
                     for field, cap in [('summary', 160), ('title', 160)]:
@@ -57,10 +57,9 @@ class Search:
                     if card.get('matches'):
                         card['matches'] = card['matches'][:1]
                         card['matches_truncated'] = card.get('match_count', 0) > 1
-                required = reserved_size(stream)
-                if required > max_chars:
-                    return {**out, 'status': 'budget_too_small', 'required_min_chars': required,
-                            'next_cursor': self.service._cursor(binding, pos), 'truncated': True}
+                minimum = reserved_page(stream)
+                if not self._fits(minimum, max_chars):
+                    return self._budget_error(minimum, self.service._cursor(binding, pos))
         while pos < len(stream):
             channel, card = stream[pos]
             key = 'keyword_matches' if channel == 'keyword' else 'vector_supplements'
@@ -68,18 +67,16 @@ class Search:
                 break
             nxt = self.service._cursor(binding, pos + 1) if pos + 1 < len(stream) else None
             trial = {**out, key: out[key] + [card], 'next_cursor': nxt, 'truncated': nxt is not None}
-            if len(_json(trial)) > max_chars:
+            if not self._fits(trial, max_chars):
                 if not out['keyword_matches'] and not out['vector_supplements']:
-                    return {**out, 'status': 'budget_too_small', 'required_min_chars': len(_json(trial)),
-                            'next_cursor': self.service._cursor(binding, pos), 'truncated': True}
+                    return self._budget_error(trial, self.service._cursor(binding, pos))
                 break
             out = trial
             pos += 1
         out.update(next_cursor=self.service._cursor(binding, pos) if pos < len(stream) else None,
                    truncated=pos < len(stream))
-        if len(_json(out)) > max_chars:
-            return {**out, 'keyword_matches': [], 'vector_supplements': [], 'status': 'budget_too_small',
-                    'truncated': True, 'required_min_chars': len(_json(out))}
+        if not self._fits(out, max_chars):
+            return self._budget_error(out, self.service._cursor(binding, pos) if pos < len(stream) else None)
         return out
 
     def _recall(self, query, scope):
@@ -143,7 +140,6 @@ class Search:
                     matches = semantic[ref]['matches']
                     card.update(vector_rank=vector_rank[ref], vector_score=semantic[ref]['score'],
                                 matches=deepcopy(matches[:3]), match_count=len(matches), matches_truncated=len(matches) > 3)
-                    card['actions']['read_match'] = {'tool': 'read', 'arguments': {'refs': [matches[0]['ref']]}}
                 stream.append((channel, card))
         # Deduplication can leave long keyword-only runs. Re-interleave the two
         # independent queues so a per-channel page can always advance fairly.
