@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 from graph_context_mem.retrieval.tools import ContextTools
 
@@ -14,6 +15,19 @@ Budget = Annotated[StrictInt, Field(ge=1, le=50000)]
 Depth = Annotated[StrictInt, Field(ge=1, le=3)]
 Refs = Annotated[list[StrictStr], Field(min_length=1, max_length=20)]
 Relation = Literal['sources', 'derived', 'graph', 'temporal']
+# Only our static, data-free validation text is safe to expose. Other exceptions
+# keep MCP's default masking and their private trace; never unmask arbitrary
+# provider/index/filesystem ValueErrors just to help the model retry.
+SAFE_REQUEST_ERRORS = {
+    'Copy an exact returned ref',
+    'Unknown ref or different workspace snapshot',
+    'Invalid ref or different workspace snapshot',
+    'Unknown ref kind',
+    'Read ref is not content or is outside visibility',
+    'within must identify a concrete record',
+    'Time granularities belong in scope.levels, not scope.kinds; input was not changed',
+    'Duplicate refs',
+}
 
 
 class TaskContext(BaseModel):
@@ -59,7 +73,13 @@ def create_context_server(service, trace_dir=None, turn_id=None, as_of=None):
     def invoke(name, args):
         if isinstance(args.get('scope'), Scope):
             args['scope'] = args['scope'].model_dump(exclude_none=True)
-        return writer.call(name, args, lambda: getattr(api, name)(**args))
+        try:
+            return writer.call(name, args, lambda: getattr(api, name)(**args))
+        except ValueError as error:
+            message = str(error)
+            if message.startswith('CURSOR_RESTART_REQUIRED:') or message in SAFE_REQUEST_ERRORS:
+                raise ToolError(message) from error
+            raise
 
     @server.tool(description='Browse root catalogs, project members, time-window children or original sections. Copy returned refs. Summaries are navigation, not original evidence.', structured_output=True)
     def browse(ref: StrictStr | None = None, scope: Scope | None = None, limit: Limit = 20,
