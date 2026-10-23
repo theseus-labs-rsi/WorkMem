@@ -184,10 +184,13 @@ class Common:
         text = _json(value)
         # Oversized diagnostics/overview must not themselves defeat the delivery
         # safeguard. Explicit errors carry counts and a restartable position.
-        return dict(dataset=self.service.snapshot.dataset, snapshot_id=self.service.snapshot.snapshot_id,
+        out = dict(dataset=self.service.snapshot.dataset, snapshot_id=self.service.snapshot.snapshot_id,
             status='budget_too_small', items=[], truncated=True, next_cursor=next_cursor,
             required_min_chars=len(text), required_min_bytes=len(text.encode('utf8')),
             transport_max_bytes=self.transport_max_bytes)
+        if 'keyword_matches' in value:
+            out.update(keyword_matches=[], vector_supplements=[])
+        return out
 
     def _page(self, cards, operation, *, limit, cursor, max_chars, extras=None):
         _int(limit, 'limit', maximum=50)
