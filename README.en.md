@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="docs/figures/hippocampus-icon.svg" alt="" width="44" height="44">
+  <img src="docs/figures/hippocampus-icon.svg" alt="" width="44" height="44" align="middle">
   &nbsp;Hippocampus
 </h1>
 
@@ -154,3 +154,19 @@ Source hashes bind every workspace to its original input. Checkpoints support re
 ## Development
 
 Build logic lives in `src/graph_context_mem/build/`, retrieval in `src/graph_context_mem/retrieval/`, and the Agent and MCP entry points in `src/graph_context_mem/agent/` and `src/graph_context_mem/interfaces/`. Run `PYTHONPATH="$PWD/src" .venv/bin/python -m pytest` for Python tests. See [Source layout](docs/architecture/source-layout.md).
+
+## Acknowledgments
+
+We thank everyone who contributed to Hippocampus through development, testing, and documentation, as well as the maintainers of the open-source tools it relies on.
+
+## Citation
+
+Use the following BibTeX entry to cite the Hippocampus software repository.
+
+```bibtex
+@misc{hippocampus,
+  title = {Hippocampus: Evolving Agents Require Long-Horizon Memory},
+  howpublished = {Software repository},
+  url = {https://github.com/RaymondTang2003/GraphMem}
+}
+```

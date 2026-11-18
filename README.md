@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="docs/figures/hippocampus-icon.svg" alt="" width="44" height="44">
+  <img src="docs/figures/hippocampus-icon.svg" alt="" width="44" height="44" align="middle">
   &nbsp;Hippocampus
 </h1>
 
@@ -188,3 +188,19 @@ Replay MCP 为只读 stdio 服务，由客户端启动。以下是通用配置�
 - 测试：`PYTHONPATH="$PWD/src" .venv/bin/python -m pytest`
 
 完整的源码结构见 [Source layout](docs/architecture/source-layout.md)。
+
+## 致谢
+
+感谢参与 Hippocampus 开发、测试和文档改进的贡献者，以及项目所依赖的开源工具的维护者。
+
+## 引用
+
+可使用以下 BibTeX 引用 Hippocampus 软件仓库。
+
+```bibtex
+@misc{hippocampus,
+  title = {Hippocampus: Evolving Agents Require Long-Horizon Memory},
+  howpublished = {Software repository},
+  url = {https://github.com/RaymondTang2003/GraphMem}
+}
+```
