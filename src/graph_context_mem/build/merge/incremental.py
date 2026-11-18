@@ -49,14 +49,19 @@ class ClaudeCodeIncrementalProjectEvolutionAgent(ClaudeCodeMonthlyAgent):
 
 class DeltaPreparationBudget:
     """Same request contract and configured cap, without credentials or provider setup."""
-    def __init__(self):
+    def __init__(self, construction_language='zh'):
+        from graph_context_mem.build.language import validate_language, select_prompt, output_instruction
+        self.construction_language = validate_language(construction_language)
+        self.system_prompt = select_prompt('merge_delta', construction_language, DELTA_SYSTEM_PROMPT)
+        if construction_language == 'en':
+            self.system_prompt += output_instruction(construction_language)
         from graph_context_mem.providers.generation import DEFAULT_MAX_INPUT_CHARS
         self.generation_config = SimpleNamespace(max_input_chars=int(os.environ.get(
             'ARK_GENERATION_MAX_INPUT_CHARS', str(DEFAULT_MAX_INPUT_CHARS))))
 
     def prompt_input_limit(self, workspace):
         return prompt_content_limit(workspace, 'project-evolution-delta.json',
-            self.generation_config.max_input_chars, system_prompt=DELTA_SYSTEM_PROMPT)
+            self.generation_config.max_input_chars, system_prompt=self.system_prompt)
 
 
 def _snapshot(workspace):
@@ -191,6 +196,12 @@ def _schedule(state, config):
     marked_pair = dict(pair, relation_transport=1)
     single = dict(monthly_step_days=config.monthly_step_days, bootstrap_size=2,
                   batch_size=1, stride=1, merge_mode='incremental_single', relation_transport=1)
+    if config.construction_language != 'zh':
+        from graph_context_mem.build.language import select_prompt
+        for expected in (pair, marked_pair, single):
+            expected['construction_language'] = config.construction_language
+            expected['construction_prompt_sha256'] = hashlib.sha256(select_prompt(
+                'merge_delta', config.construction_language, '').encode()).hexdigest()
     old = state['config']
 
     def matches(expected):
@@ -215,6 +226,8 @@ def _schedule(state, config):
 
 def run_incremental_project_evolution(monthly_results, *, monthly_run, output_dir, agent=None,
                                       config, prepare_only=False, node_catalog=None):
+    from graph_context_mem.build.language import check_agent_language
+    check_agent_language(agent, config.construction_language)
     result = dict(status='failed', blocked_reasons=[], committed_batches=0, reused_batches=0,
         committed_batch_ids=[], reused_batch_ids=[], current_revision=None, processed_window_ids=[],
         pending_window_ids=[], next_batch_window_ids=[], workspace_paths=[], error_paths=[])
@@ -260,12 +273,14 @@ def run_incremental_project_evolution(monthly_results, *, monthly_run, output_di
                 catalog = build_catalogs(state, selected)
                 needs_model = any(w['nodes'] for w in selected)
                 if agent is None and needs_model and not prepare_only:
-                    agent = ClaudeCodeIncrementalProjectEvolutionAgent(timeout_seconds=config.timeout_seconds)
+                    agent = ClaudeCodeIncrementalProjectEvolutionAgent(timeout_seconds=config.timeout_seconds,
+                        construction_language=config.construction_language)
                 if progress:
                     if agent:progress.configure(model=model_name(agent))
                     progress.phase('等待 Agent 合并' if needs_model else '合并空窗口',item_id=' + '.join(batch_ids))
                 workspace, prompt = _workspace(root, state, selected, catalog,
-                    agent if agent is not None else DeltaPreparationBudget(), prompt_builder=build_prompt)
+                    agent if agent is not None else DeltaPreparationBudget(config.construction_language), prompt_builder=build_prompt,
+                    construction_language=config.construction_language)
                 prepare_contract(workspace, state, selected, catalog, getattr(agent, 'project_summaries', None))
                 result['workspace_paths'].append(str(workspace))
                 if prepare_only:

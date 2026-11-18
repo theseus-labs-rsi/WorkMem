@@ -91,7 +91,12 @@ def _sha(text):
 
 class ClaudeCodeDailyReplayAgent:
     def __init__(self, config, *, agent_path=None, node_executable=None,
-                 timeout_seconds=None, page_chars=20000, max_retries=None):
+                 timeout_seconds=None, page_chars=20000, max_retries=None, construction_language='zh'):
+        from graph_context_mem.build.language import validate_language, select_prompt
+        from graph_context_mem.build.day.prompt import daily_system_prompt
+        self.construction_language = validate_language(construction_language)
+        self.system_prompt = daily_system_prompt(construction_language)
+        self.agent_instructions = select_prompt('day_agent', construction_language, AGENT_INSTRUCTIONS)
         self.config = config
         self.agent_path = str(agent_path or os.environ.get('GRAPH_CONTEXT_DAILY_AGENT_PATH',
             '/example/baseline/ClaudeCode.js'))
@@ -117,7 +122,7 @@ class ClaudeCodeDailyReplayAgent:
         return {'backend': AGENT_FORMAT, 'model': self.config.model, 'provider': PROVIDER_URL,
             'agent_path': self.agent_path, 'node': self.node_executable,
             'timeout_seconds': self.timeout_seconds, 'page_format': PAGE_FORMAT,
-            'page_chars': self.page_chars, 'instructions': DAILY_REPLAY_SYSTEM + AGENT_INSTRUCTIONS,
+            'page_chars': self.page_chars, 'instructions': self.system_prompt + self.agent_instructions,
             'system_prompt_mode': 'claude_code-preset-append',
             'max_input_chars': self.config.max_input_chars,
             'recovery_policy': RECOVERY_POLICY,
@@ -194,9 +199,12 @@ class ClaudeCodeDailyReplayAgent:
         if not nodes:
             return {'summary': {}, 'memory': {k: [] for k in ('fact','procedure','preference','experience')}}
         # Keep raw sources out of the initial prompt, including large ID lists.
-        system = DAILY_REPLAY_SYSTEM + '\n' + AGENT_INSTRUCTIONS
+        system = self.system_prompt + '\n' + self.agent_instructions
         prompt = ('本日日期：' + day + '\n请完成本日 Replay。入口为 index.json；'
                   '按系统要求持续维护 working-list.json，最终结果写入 result.json。')
+        if self.construction_language == 'en':
+            prompt = (f'Date: {day}. Replay this day. Start at index.json, maintain working-list.json '
+                      'incrementally, and write the final JSON to result.json. Generate narrative in English.')
         check_input_chars(system, prompt, self.config.max_input_chars)
         workspace = self._workspace(day, nodes, workspace_root)
         _write(workspace / 'recovery-config.json', _json({'max_retries': self.max_retries,

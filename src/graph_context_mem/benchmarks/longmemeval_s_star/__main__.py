@@ -22,6 +22,7 @@ def main(argv=None):
             sub.add_argument('--group',default='group-001')
             sub.add_argument('--timeout-seconds',type=int,default=1800)
         if name=='build':
+            sub.add_argument('--construction-language',choices=('zh','en'),default='zh')
             sub.add_argument('--workers',type=int,default=24)
             sub.add_argument('--replay-workers',type=int,default=24)
             sub.add_argument('--weekly-workers',type=int,default=8)
@@ -45,7 +46,7 @@ def main(argv=None):
             from graph_context_mem.benchmarks.longmemeval_s_star.runner import build_group
             result=build_group(layout,args.run_id,args.group,workers=args.workers,replay_workers=args.replay_workers,
                 weekly_workers=args.weekly_workers,monthly_workers=args.monthly_workers,
-                timeout_seconds=args.timeout_seconds)
+                timeout_seconds=args.timeout_seconds, construction_language=args.construction_language)
         elif args.command=='predict':
             from graph_context_mem.benchmarks.longmemeval_s_star.runner import predict
             result=predict(layout,args.run_id,group_id=args.group,pilot=args.pilot,query_workers=args.query_workers,

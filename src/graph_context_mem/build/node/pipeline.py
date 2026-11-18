@@ -102,7 +102,9 @@ def build_node_index(nodes, *, generator, config: NodeSummaryConfig, output_dir:
         if not manifest_path.exists():
             raise ValueError("unrecognized output directory identity")
         manifest = _read_object(manifest_path, "output identity")
-        if manifest != {"format": OUTPUT_FORMAT_VERSION, "source_identity": identity}:
+        from graph_context_mem.build.language import check_workspace_language
+        check_workspace_language(manifest, config.construction_language)
+        if {k:v for k,v in manifest.items() if k != 'construction_language'} != {"format": OUTPUT_FORMAT_VERSION, "source_identity": identity}:
             raise ValueError("output source identity collision")
     for name in ("manifest.json", "report.json", "nodes.jsonl", "checkpoints", "diagnostics", "previous_outputs"):
         safe_path(output / name)
@@ -116,7 +118,8 @@ def build_node_index(nodes, *, generator, config: NodeSummaryConfig, output_dir:
         raise ValueError("output directory already has a writer; verify stale lock manually") from None
     try:
         os.close(lock)
-        atomic_json(manifest_path, {"format": OUTPUT_FORMAT_VERSION, "source_identity": identity})
+        atomic_json(manifest_path, {"format": OUTPUT_FORMAT_VERSION, "source_identity": identity,
+                                  'construction_language': config.construction_language})
         # Publish a new attempt before changing any previously complete artifacts.
         # If later storage fails, readers cannot mistake the old report for success.
         atomic_json(output / "report.json", {**(report_context or {}), "status": "running",

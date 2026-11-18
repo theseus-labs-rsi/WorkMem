@@ -173,17 +173,19 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ('nodes-file', 'start-date', 'end-date', 'output-dir'):
         daily.add_argument('--' + name, required=True)
     daily.add_argument('--workers', type=int, default=24)
+    daily.add_argument('--construction-language', choices=('zh', 'en'), default='zh')
     return parser
 
 
 def _daily_replay(args, runner=None):
     from graph_context_mem.build.day.runner import DailyReplayConfig, DailyReplayRunner, read_daily_nodes
     nodes = read_daily_nodes(args.nodes_file)
-    config = DailyReplayConfig(workers=args.workers)
+    config = DailyReplayConfig(workers=args.workers, construction_language=args.construction_language)
     if runner is None:
         from graph_context_mem.providers.generation import GenerationConfig
         from graph_context_mem.build.day.agent import ClaudeCodeDailyReplayAgent
-        runner = DailyReplayRunner(ClaudeCodeDailyReplayAgent(GenerationConfig.from_env('daily_replay')), config)
+        runner = DailyReplayRunner(ClaudeCodeDailyReplayAgent(GenerationConfig.from_env('daily_replay'),
+            construction_language=args.construction_language), config)
     outcomes = runner.run(nodes, args.start_date, args.end_date, args.output_dir)
     failed = any(day['status'] == 'failed' for day in outcomes.values())
     _emit({'status': 'failed' if failed else 'completed', 'days': outcomes})

@@ -15,8 +15,11 @@ class NodeSummaryConfig:
     summary_max_chars: int = 1000
     top_summary_max_chars: int = 1000
     workers: int = 24
+    construction_language: str = 'zh'
 
     def __post_init__(self):
+        from graph_context_mem.build.language import validate_language
+        validate_language(self.construction_language)
         for name in ("summary_max_chars", "top_summary_max_chars", "workers"):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise ValueError(f"{name} must be a positive integer")

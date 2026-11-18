@@ -119,7 +119,8 @@ DELTA_SYSTEM_PROMPT = DELTA_SYSTEM_PROMPT.replace('FINAL MANDATORY PROJECT CHECK
     CONTENT_STATUS_INSTRUCTIONS + '\nFINAL MANDATORY PROJECT CHECK\n', 1)
 
 
-def build_prompt(overview, max_input_chars=None):
+def build_prompt(overview, max_input_chars=None, *, construction_language='zh'):
+    from graph_context_mem.build.language import select_prompt, ZH_OUTPUT
     prompt = ('Read manifest.json, contract/incoming-projects.json and contract/historical-projects.json, '
               'then contract/incoming-memory.json, contract/historical-memory.json and contract/output-schema.json. '
               'Read contract/incoming-relations.json and contract/historical-relations.json for project boundaries. '
@@ -131,6 +132,7 @@ def build_prompt(overview, max_input_chars=None):
               + _json(dict(summary='updated cumulative narrative', project_updates=[], project_merges=[],
                   memory_updates={kind: [] for kind in ('fact', 'procedure', 'preference', 'experience')}, relation_updates=[]))
               + '\nWrite project-evolution-delta.json following the system delta contract.\n')
+    prompt += select_prompt('merge_delta', construction_language, ZH_OUTPUT)
     if max_input_chars is not None and len(prompt) > max_input_chars:
         raise ValueError('Delta prompt exceeds configured input character limit')
     return prompt

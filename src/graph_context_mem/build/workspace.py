@@ -218,7 +218,13 @@ def workspace_lock(workspace, *, create=False):
 
 
 def _immutable(manifest):
-    return {key: manifest[key] for key in ("format", "timezone", "requested_start", "requested_end", "source", "weeks", "days", "counts")}
+    from graph_context_mem.build.language import validate_language
+    language = validate_language(manifest.get('construction_language', 'zh'))
+    value = {key: manifest[key] for key in ("format", "timezone", "requested_start", "requested_end", "source", "weeks", "days", "counts")}
+    # Preserve the exact legacy Chinese identity; English cannot impersonate it.
+    if language != 'zh':
+        value['construction_language'] = language
+    return value
 
 
 def raw_fields(row):
@@ -297,12 +303,14 @@ def _source_file(path, snapshot, workspace):
 
 
 def prepare_workspace(nodes_file, edges_file, workspace, *, start_date=None, end_date=None,
-                      source_identity=None, source_attachments=None):
+                      source_identity=None, source_attachments=None, construction_language='zh'):
     """Validate and snapshot sources once; repeat prepare preserves existing summaries.
 
     source_attachments is a mapping of descriptive labels to file paths, or a list
     of file paths. Attachments remain opaque bytes and never become daily records.
     """
+    from graph_context_mem.build.language import validate_language, check_workspace_language
+    validate_language(construction_language)
     workspace = checked_path(workspace)
     node_record, node_bytes = _source_file(nodes_file, ".pipeline/sources/nodes.jsonl", workspace)
     edge_record, edge_bytes = _source_file(edges_file, ".pipeline/sources/edges.jsonl", workspace)
@@ -318,7 +326,7 @@ def prepare_workspace(nodes_file, edges_file, workspace, *, start_date=None, end
     source = {"nodes": node_record, "edges": edge_record, "attachments": attachments, "identity": source_identity}
     manifest = {"format": FORMAT, "timezone": "Asia/Shanghai", "requested_start": start.isoformat(),
                 "requested_end": end.isoformat(), "source": source, "weeks": weeks, "days": days,
-                "counts": counts, "status": "prepared"}
+                "counts": counts, "status": "prepared", "construction_language": construction_language}
     # Fail before creating any path when source data or output identity is invalid.
     if workspace.exists():
         if not workspace.is_dir():
@@ -330,6 +338,7 @@ def prepare_workspace(nodes_file, edges_file, workspace, *, start_date=None, end
     with workspace_lock(workspace, create=True):
         if (workspace / "manifest.json").exists():
             existing, _, _ = load_workspace(workspace)
+            check_workspace_language(existing, construction_language)
             if digest(_immutable(existing)) != digest(_immutable(manifest)):
                 raise ValueError("workspace source identity collision; choose a new workspace")
             return existing

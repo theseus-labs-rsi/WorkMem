@@ -13,20 +13,28 @@ from graph_context_mem.observability.progress import phase
 
 
 def merge_workspace_months(workspace, *, agent=None, timeout_seconds=1800,
-                           merge_mode='incremental_single', timeout_retries=3):
+                           merge_mode='incremental_single', timeout_retries=3, construction_language='zh'):
     """Resume committed state after timeouts, at most three additional attempts."""
+    from graph_context_mem.build.language import check_workspace_language, check_agent_language
+    with workspace_lock(workspace) as root:
+        check_workspace_language(read_object(root / 'manifest.json'), construction_language)
+        check_agent_language(agent, construction_language)
     from graph_context_mem.build.merge.timeout_retry import run_merge_with_timeout_retries
     return run_merge_with_timeout_retries(workspace,
         lambda: _merge_workspace_months_once(workspace, agent=agent,
-            timeout_seconds=timeout_seconds, merge_mode=merge_mode),
+            timeout_seconds=timeout_seconds, merge_mode=merge_mode, construction_language=construction_language),
         timeout_retries=timeout_retries, agent=agent)
 
 
-def _merge_workspace_months_once(workspace, *, agent=None, timeout_seconds=1800, merge_mode='incremental_single'):
+def _merge_workspace_months_once(workspace, *, agent=None, timeout_seconds=1800, merge_mode='incremental_single',
+                                 construction_language='zh'):
     """Publish only the native committed prefix, preserving revisions on failure."""
-    ProjectEvolutionConfig(timeout_seconds=timeout_seconds, merge_mode=merge_mode)
+    from graph_context_mem.build.language import check_workspace_language, check_agent_language
+    ProjectEvolutionConfig(timeout_seconds=timeout_seconds, merge_mode=merge_mode, construction_language=construction_language)
     with workspace_lock(workspace) as root:
         manifest = read_object(root / 'manifest.json')
+        check_workspace_language(manifest, construction_language)
+        check_agent_language(agent, construction_language)
         private = private_directory(root / '.pipeline/project-evolution')
         runs = private_directory(private / 'runs')
         run = Path(tempfile.mkdtemp(prefix='run-', dir=runs))
@@ -66,7 +74,7 @@ def _merge_workspace_months_once(workspace, *, agent=None, timeout_seconds=1800,
             return stage
         result = run_project_evolution(values, monthly_run=metadata, output_dir=private, agent=agent,
             config=ProjectEvolutionConfig(monthly_step_days=monthly_config.step_days,
-                timeout_seconds=timeout_seconds, merge_mode=merge_mode))
+                timeout_seconds=timeout_seconds, merge_mode=merge_mode, construction_language=construction_language))
         stage.update(result, uncovered_date_ranges=uncovered)
         # Uncovered calendar dates remain waiting even when every full window is processed.
         if uncovered and stage['status'] == 'complete':

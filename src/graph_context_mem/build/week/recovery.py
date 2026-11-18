@@ -60,7 +60,7 @@ def explore_with_recovery(workspace, first, last, members, relations, agent, con
                         config.max_corrections, remaining, session=session)
                 else:
                     report = _initial(agent, workspace,
-                        build_weekly_prompt(str(first), str(last)), remaining)
+                        build_weekly_prompt(str(first), str(last), construction_language=config.construction_language), remaining)
                     session = _session(report)
             finally:
                 # Tampering is terminal even if the model's outputs are malformed.

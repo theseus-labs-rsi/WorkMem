@@ -193,9 +193,12 @@ def load_replay_snapshot(workspace, dataset=None, *, final_store=None):
             if level == 'day' and actual == project_daily_nodes(members):
                 return
             if level == 'week':
-                fields = ('node_id', 'summary', 'top_summary', 'topsummary')
+                fields = ('node_id', 'summary', 'top_summary', 'topsummary', 'summary_status')
                 index = [{k: n[k] for k in fields if k in n} for n in members]
-                if actual == index:
+                # Older compact publications predate the optional status field.
+                # When present, its value must still match the canonical node.
+                legacy_index = [{k: v for k, v in n.items() if k != 'summary_status'} for n in index]
+                if actual == index or actual == legacy_index:
                     return
             raise ValueError('Replay membership or node summary index mismatch')
         materialized = materialize_replay(value, nodes)

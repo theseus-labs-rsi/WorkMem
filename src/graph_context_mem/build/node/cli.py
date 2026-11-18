@@ -27,6 +27,7 @@ def parser():
     result.add_argument("--end-date", required=True)
     result.add_argument("--output-dir", type=Path, required=True)
     result.add_argument("--workers", type=int, default=24)
+    result.add_argument('--construction-language', choices=('zh', 'en'), default='zh')
     result.add_argument("--summary-max-chars", type=int, default=1000)
     result.add_argument("--top-summary-max-chars", type=int, default=1000)
     return result
@@ -37,7 +38,8 @@ def main(argv=None, *, generator=None):
     owned = generator is None
     try:
         config = NodeSummaryConfig(summary_max_chars=args.summary_max_chars,
-            top_summary_max_chars=args.top_summary_max_chars, workers=args.workers)
+            top_summary_max_chars=args.top_summary_max_chars, workers=args.workers,
+            construction_language=args.construction_language)
         start, end = date.fromisoformat(args.start_date), date.fromisoformat(args.end_date)
         if start > end:
             raise ValueError("start date must not exceed end date")

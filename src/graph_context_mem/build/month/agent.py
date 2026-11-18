@@ -38,7 +38,17 @@ class ClaudeCodeMonthlyAgent:
     system_prompt = ''
 
     def __init__(self, agent_path='/example/baseline/ClaudeCode.js',
-                 node_executable='node', timeout_seconds=1800, generation_config=None):
+                 node_executable='node', timeout_seconds=1800, generation_config=None, *, construction_language='zh'):
+        from graph_context_mem.build.language import validate_language, select_prompt, output_instruction
+        self.construction_language = validate_language(construction_language)
+        if self.result_filename == 'project-evolution-delta.json':
+            self.system_prompt = select_prompt('merge_delta', construction_language, self.system_prompt)
+        elif self.result_filename == 'project-evolution-result.json':
+            self.system_prompt = select_prompt('merge_system', construction_language, self.system_prompt)
+        # Chinese output is explicit in the Chinese task template. Preserve the
+        # original empty/default system and its exact historical budget.
+        if construction_language == 'en':
+            self.system_prompt += output_instruction(construction_language)
         if type(timeout_seconds) is not int or timeout_seconds < 1:
             raise ValueError('timeout_seconds must be a positive integer')
         if generation_config is None:

@@ -2,7 +2,7 @@
 import json
 
 
-def build_monthly_prompt(manifest, overview, *, max_input_chars=None):
+def build_monthly_prompt(manifest, overview, *, max_input_chars=None, construction_language='zh'):
     if max_input_chars is None:
         from graph_context_mem.providers.generation import DEFAULT_MAX_INPUT_CHARS
         max_input_chars = DEFAULT_MAX_INPUT_CHARS
@@ -63,9 +63,14 @@ evidence_node_ids 是本月非空节点ID数组；不允许重复关系或重复
 完成后检查映射完整性、所有引用、节点归类依据和重复键；不修改输入，不向外部服务取资料。
 """
     from graph_context_mem.common.content_status import CONTENT_STATUS_INSTRUCTIONS
-    prefix = instructions + CONTENT_STATUS_INSTRUCTIONS + '\n窗口身份：\n' + json.dumps(identity, ensure_ascii=False) + '\n'
+    from graph_context_mem.build.language import select_prompt, ZH_OUTPUT
+    instructions = select_prompt('month', construction_language, instructions + CONTENT_STATUS_INSTRUCTIONS + ZH_OUTPUT)
+    prefix = instructions + '\nWindow identity:\n' + json.dumps(identity, ensure_ascii=False) + '\n'
     inline = '\n四周完整 overview（按顺序）：\n' + json.dumps(overview, ensure_ascii=False, allow_nan=False)
     pointer = '\n完整四周 overview 超出初始输入预算。必须先读取 ./weekly-overview.json 全文；摘要没有截断。\n'
+    if construction_language == 'en':
+        inline = '\nComplete ordered four-week overview:\n' + json.dumps(overview, ensure_ascii=False, allow_nan=False)
+        pointer = '\nThe complete overview exceeds the initial input budget. Read ./weekly-overview.json in full; it has not been truncated.\n'
     prompt = prefix + (inline if len(prefix) + len(inline) <= max_input_chars else pointer)
     if len(prompt) > max_input_chars:
         raise ValueError('Monthly task instructions exceed configured input character limit')

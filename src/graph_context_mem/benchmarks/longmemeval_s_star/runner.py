@@ -32,15 +32,7 @@ def code_signature(agent_path):
     return sha(encode(entries))
 
 
-def snapshot_signature(workspace):
-    # Locks and our receipt do not belong to the indexed evidence snapshot.
-    entries = []
-    for p in sorted(safe(workspace).rglob('*')):
-        if p.is_symlink(): raise ValueError('workspace snapshot contains a symlink')
-        if p.is_file() and not p.name.endswith('.lock') and p.name != '.benchmark-build.json':
-            entries.append((str(p.relative_to(workspace)), file_sha(p)))
-    if not entries: raise ValueError('workspace snapshot is empty')
-    return sha(encode(entries))
+from .snapshot import snapshot_signature
 
 
 def _config(env, agent_path):
@@ -86,13 +78,18 @@ def _redact_log(path, env):
 
 def build_group(layout, run_id, group_id, *, workers=24, replay_workers=24,
         weekly_workers=8, monthly_workers=2, timeout_seconds=1800,
-        agent_path=DEFAULT_AGENT, env=None, process=None):
+        agent_path=DEFAULT_AGENT, env=None, process=None, construction_language='zh'):
+    from graph_context_mem.build.language import validate_language
+    validate_language(construction_language)
+    if construction_language == 'en' and not layout.index_version:
+        raise ValueError('English construction requires an explicit new --index-version')
     manifest = verify_prepared(layout); group = _group(manifest, group_id)
     environment = dict(os.environ if env is None else env)
     config = _config(environment, agent_path)
     source = layout.group(group_id); workspace = layout.workspace(group_id)
     settings = dict(workers=workers, replay_workers=replay_workers, weekly_workers=weekly_workers,
-        monthly_workers=monthly_workers, timeout_seconds=timeout_seconds)
+        monthly_workers=monthly_workers, timeout_seconds=timeout_seconds,
+        construction_language=construction_language)
     identity = dict(config=config, settings=settings, revision=layout.revision,
         group_id=group_id,index_version=layout.index_version,source_sha256=file_sha(source/'nodes.jsonl'))
     signature = sha(encode(identity)); run = run_path(layout, run_id)
@@ -125,7 +122,8 @@ def build_group(layout, run_id, group_id, *, workers=24, replay_workers=24,
             '--workspace',str(workspace),'--workers',str(workers),'--replay-workers',str(replay_workers),
             '--weekly-workers',str(weekly_workers),'--monthly-workers',str(monthly_workers),
             '--weekly-timeout-seconds',str(timeout_seconds),'--monthly-timeout-seconds',str(timeout_seconds),
-            '--evolution-timeout-seconds',str(timeout_seconds)]
+            '--evolution-timeout-seconds',str(timeout_seconds),
+            '--construction-language',construction_language]
         record = dict(identity, signature=signature, status='running', command=command,
             workspace=str(workspace), attempt_dir=str(attempt), started_at=datetime.now(timezone.utc).isoformat())
         write(attempt/'receipt.json', record); write(run/'builds'/group_id/'receipt.json', record)

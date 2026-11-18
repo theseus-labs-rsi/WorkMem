@@ -56,7 +56,7 @@ PROJECT_REUSE_SYSTEM_PROMPT = """你负责维护跨时间窗口的累计项目�
 4. 格式正确、引用合法和来源覆盖，不等于完成语义合并。"""
 
 
-def build_prompt(overview, *, max_input_chars=None):
+def build_prompt(overview, *, max_input_chars=None, construction_language='zh'):
     if max_input_chars is None:
         from graph_context_mem.providers.generation import DEFAULT_MAX_INPUT_CHARS
         max_input_chars = DEFAULT_MAX_INPUT_CHARS
@@ -156,8 +156,13 @@ BEGIN_OUTPUT_JSON_STRUCTURE
 {"summary":"<累计摘要>","projects":[{"id":"<旧ID或候选ID>","name":"<非空名称>","status":"active","summary":"<非空项目摘要>","node_ids":["<node_id>"],"source_project_refs":["<monthly-project引用>"],"evidence_node_ids":["<node_id>"]}],"project_merges":[],"memory":{"fact":[{"id":"<旧ID或候选ID>","statement":"<非空陈述文本>","status":"active","evidence_node_ids":["<node_id>"],"source_memory_refs":["<monthly-memory引用>"]}],"procedure":[],"preference":[],"experience":[]},"project_relations":[]}
 END_OUTPUT_JSON_STRUCTURE
 """
+    from graph_context_mem.build.language import select_prompt, ZH_OUTPUT
+    instructions = select_prompt('merge', construction_language, instructions + ZH_OUTPUT)
     inline = '\n完整累计摘要及当前窗口 overview：\n' + json.dumps(overview, ensure_ascii=False, allow_nan=False)
     pointer = '\n完整 overview 超出初始输入预算，必须读取 ./overview.json 全文，没有截断内容。\n'
+    if construction_language == 'en':
+        inline = '\nComplete cumulative summary and current-window overview:\n' + json.dumps(overview, ensure_ascii=False, allow_nan=False)
+        pointer = '\nRead ./overview.json in full: it exceeds the initial input budget, but no source content has been truncated.\n'
     prompt = instructions + (inline if len(instructions) + len(inline) <= max_input_chars else pointer)
     if len(prompt) > max_input_chars:
         raise ValueError('Project evolution instructions exceed configured input character limit')

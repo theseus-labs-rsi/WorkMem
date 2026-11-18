@@ -82,7 +82,8 @@ top_summary不超过{top_summary_max_chars}字符。
 
 
 def system_prompt(config):
-    return SYSTEM.format(summary_max_chars=config.summary_max_chars,
+    from graph_context_mem.build.language import select_prompt
+    return select_prompt('node', config.construction_language, SYSTEM).format(summary_max_chars=config.summary_max_chars,
                          top_summary_max_chars=config.top_summary_max_chars)
 
 

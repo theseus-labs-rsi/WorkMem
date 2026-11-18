@@ -141,8 +141,12 @@ def _semantic_inputs(inputs):
 
 def _fingerprint(inputs, config, signature, prompt=None):
     inputs=_semantic_inputs(inputs)
+    from graph_context_mem.build.language import select_prompt
+    language_identity = ({'language_prompt': select_prompt('month', config.construction_language, '')}
+                         if config.construction_language != 'zh' else {})
     return digest({'format': 'calendar-monthly-v1', 'inputs': inputs, 'config': asdict(config),
-                   'agent': signature, 'prompt': callable_source_identity(build_monthly_prompt) if prompt is None else prompt})
+                   'agent': signature, 'prompt': callable_source_identity(build_monthly_prompt) if prompt is None else prompt,
+                   **language_identity})
 
 
 from graph_context_mem.storage.summaries import project_summary_fields
@@ -184,7 +188,9 @@ def _cached(root, window):
 class _DefaultAgent:
     requires_project_summaries = True
     """Read model/runner identity without credentials; construct the runner on run."""
-    def __init__(self, timeout_seconds):
+    def __init__(self, timeout_seconds, construction_language='zh'):
+        from graph_context_mem.build.language import validate_language
+        self.construction_language = validate_language(construction_language)
         from graph_context_mem.providers.generation import DEFAULT_MAX_INPUT_CHARS, generation_model
         self.timeout_seconds = timeout_seconds
         self.path = Path('/example/baseline/ClaudeCode.js').resolve(strict=True)
@@ -196,7 +202,10 @@ class _DefaultAgent:
 
     def prompt_input_limit(self, workspace):
         from graph_context_mem.build.month.agent import prompt_content_limit
-        return prompt_content_limit(workspace, 'monthly-result.json', self.generation_config.max_input_chars)
+        from graph_context_mem.build.language import output_instruction
+        language = getattr(self, 'construction_language', 'zh')
+        return prompt_content_limit(workspace, 'monthly-result.json', self.generation_config.max_input_chars,
+            system_prompt=output_instruction(language) if language == 'en' else '')
 
     def _runner(self):
         from dataclasses import replace
@@ -204,7 +213,8 @@ class _DefaultAgent:
         from graph_context_mem.build.month.agent import ClaudeCodeMonthlyAgent
         config = replace(GenerationConfig.from_env(), model=self.generation_config.model,
                          max_input_chars=self.generation_config.max_input_chars)
-        return ClaudeCodeMonthlyAgent(timeout_seconds=self.timeout_seconds, generation_config=config)
+        return ClaudeCodeMonthlyAgent(timeout_seconds=self.timeout_seconds, generation_config=config,
+                                      construction_language=self.construction_language)
 
     def run(self, workspace, prompt):
         return self._runner().run(workspace, prompt)
@@ -270,6 +280,9 @@ def replay_workspace_months(workspace, *, agent=None, config=None, window_limit=
     seed_candidates = {} if seed_candidates is None else dict(seed_candidates)
     with workspace_lock(workspace) as root:
         manifest = read_object(root / 'manifest.json')
+        from graph_context_mem.build.language import check_workspace_language, check_agent_language
+        check_workspace_language(manifest, config.construction_language)
+        check_agent_language(agent, config.construction_language)
         private = private_directory(root / '.pipeline/monthly-replay')
         for name in ('attempts', 'checkpoints', 'runs'):
             private_directory(private / name)
@@ -325,7 +338,7 @@ def replay_workspace_months(workspace, *, agent=None, config=None, window_limit=
             try:
                 nonempty = any(w['nodes'] for w in inputs['weeks'])
                 if nonempty and current_agent is None:
-                    current_agent = _DefaultAgent(config.timeout_seconds)
+                    current_agent = _DefaultAgent(config.timeout_seconds, config.construction_language)
                 if progress:
                     progress.configure(model=model_name(current_agent) or '无需模型（空窗口）')
                     progress.phase('处理月窗口',item_id=window['id'])
@@ -343,6 +356,7 @@ def replay_workspace_months(workspace, *, agent=None, config=None, window_limit=
                 batch = run_monthly_replay(inputs['weeks'], inputs['days'], start_date=window['start_date'],
                     end_date=window['end_date'], output_dir=attempt, edges=inputs['edges'], agent=current_agent,
                     config=MonthlyReplayConfig(step_days=config.step_days, workers=1, timeout_seconds=config.timeout_seconds,
+                        construction_language=config.construction_language,
                         max_corrections=config.max_corrections, max_regenerations=config.max_regenerations),
                     seed_candidates={window['id']: seed_candidates[window['id']]} if window['id'] in seed_candidates else None)
                 atomic_json(attempt / 'batch.json', batch)

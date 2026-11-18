@@ -33,8 +33,11 @@ class MonthlyReplayConfig:
     timeout_seconds: int = 1800
     max_corrections: int = 5
     max_regenerations: int = 3
+    construction_language: str = 'zh'
 
     def __post_init__(self):
+        from graph_context_mem.build.language import validate_language
+        validate_language(self.construction_language)
         for field in ('step_days', 'workers', 'timeout_seconds'):
             value = getattr(self, field)
             if type(value) is not int or value < 1:
@@ -467,6 +470,8 @@ def run_monthly_replay(weekly_replays, daily_replays, *, start_date, end_date,
                        output_dir, edges=(), agent=None, config=MonthlyReplayConfig(), prepare_only=False,
                        seed_candidates=None, node_catalog=None):
     """Consume full replay objects (or ID->object mappings); return metadata only."""
+    from graph_context_mem.build.language import check_agent_language, bind_output_language
+    check_agent_language(agent, config.construction_language)
     plan = plan_monthly_windows(start_date, end_date, step_days=config.step_days)
     seed_candidates = {} if seed_candidates is None else dict(seed_candidates)
     if set(seed_candidates) - {w['id'] for w in plan['windows']}:
@@ -500,6 +505,7 @@ def run_monthly_replay(weekly_replays, daily_replays, *, start_date, end_date,
             path = Path(row[key])
             if path.exists() or path.is_symlink():
                 raise FileExistsError(f'Monthly target already exists: {path.name}')
+    bind_output_language(root, config.construction_language)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     root.chmod(0o700)
     for name in ('workspaces', 'groups', 'results', 'failures'):
@@ -528,11 +534,15 @@ def run_monthly_replay(weekly_replays, daily_replays, *, start_date, end_date,
                 if nodes:
                     if current_agent is None:
                         from graph_context_mem.build.month.agent import ClaudeCodeMonthlyAgent
-                        current_agent = ClaudeCodeMonthlyAgent(timeout_seconds=config.timeout_seconds)
+                        current_agent = ClaudeCodeMonthlyAgent(timeout_seconds=config.timeout_seconds,
+                            construction_language=config.construction_language)
+                    from graph_context_mem.build.language import check_agent_language
+                    check_agent_language(current_agent, config.construction_language)
                     generation_config = getattr(current_agent, 'generation_config', getattr(current_agent, 'config', None))
                     limit = getattr(generation_config, 'max_input_chars', None)
                     input_limit = getattr(current_agent, 'prompt_input_limit', None)
                     prompt = build_monthly_prompt(manifest, overview,
+                        construction_language=config.construction_language,
                         max_input_chars=input_limit(workspace) if callable(input_limit) else limit)
                     _write(workspace / 'prompt.md', prompt, text=True)
                     seeded = row['id'] in seed_candidates
@@ -553,6 +563,7 @@ def run_monthly_replay(weekly_replays, daily_replays, *, start_date, end_date,
                     def materialize(target):
                         new_manifest, new_overview, _, _ = _workspace(target, identity, selected, days, edges)
                         text = build_monthly_prompt(new_manifest, new_overview,
+                            construction_language=config.construction_language,
                             max_input_chars=input_limit(target) if callable(input_limit) else limit)
                         _write(target / 'prompt.md', text, text=True)
                         return text
@@ -600,6 +611,7 @@ def main(argv=None):
     parser.add_argument('--nodes-file', help='Explicit raw node JSONL catalog for reference-only day/week inputs')
     parser.add_argument('--step-days', type=int, default=14)
     parser.add_argument('--workers', type=int, default=2)
+    parser.add_argument('--construction-language', choices=('zh', 'en'), default='zh')
     parser.add_argument('--agent-path', default='/example/baseline/ClaudeCode.js')
     parser.add_argument('--timeout-seconds', type=int, default=1800)
     parser.add_argument('--max-corrections', type=int, default=5)
@@ -608,7 +620,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         config = MonthlyReplayConfig(args.step_days, args.workers, args.timeout_seconds,
-                                     args.max_corrections, args.max_regenerations)
+                                     args.max_corrections, args.max_regenerations,
+                                     construction_language=args.construction_language)
         weeks = _public_results(args.weekly_dir, weekly=True)
         days = _public_results(args.daily_dir, weekly=False)
         nodes = None
@@ -630,22 +643,27 @@ def main(argv=None):
             requires_project_summaries = True
             def prompt_input_limit(self, workspace):
                 from graph_context_mem.build.month.agent import prompt_content_limit
+                from graph_context_mem.build.language import output_instruction
                 return prompt_content_limit(workspace, 'monthly-result.json',
-                                            self.generation_config.max_input_chars)
+                    self.generation_config.max_input_chars,
+                    system_prompt=output_instruction(args.construction_language) if args.construction_language == 'en' else '')
 
             def run(self, workspace, prompt):
                 from graph_context_mem.build.month.agent import ClaudeCodeMonthlyAgent
-                return ClaudeCodeMonthlyAgent(args.agent_path, timeout_seconds=args.timeout_seconds).run(workspace, prompt)
+                return ClaudeCodeMonthlyAgent(args.agent_path, timeout_seconds=args.timeout_seconds,
+                    construction_language=args.construction_language).run(workspace, prompt)
 
             def start(self, workspace, prompt, *, remaining_timeout=None):
                 from graph_context_mem.build.month.agent import ClaudeCodeMonthlyAgent
-                return ClaudeCodeMonthlyAgent(args.agent_path, timeout_seconds=args.timeout_seconds).start(
+                return ClaudeCodeMonthlyAgent(args.agent_path, timeout_seconds=args.timeout_seconds,
+                    construction_language=args.construction_language).start(
                     workspace, prompt, remaining_timeout=remaining_timeout)
 
-            def correct(self, workspace, *args, **kwargs):
+            def correct(self, workspace, *correction_args, **kwargs):
                 from graph_context_mem.build.month.agent import ClaudeCodeMonthlyAgent
-                return ClaudeCodeMonthlyAgent(args.agent_path, timeout_seconds=args.timeout_seconds).correct(
-                    workspace, *args, **kwargs)
+                return ClaudeCodeMonthlyAgent(args.agent_path, timeout_seconds=args.timeout_seconds,
+                    construction_language=args.construction_language).correct(
+                    workspace, *correction_args, **kwargs)
 
             @property
             def generation_config(self):

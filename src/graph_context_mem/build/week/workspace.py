@@ -42,8 +42,9 @@ def _signature(agent):
 
 
 class _WithDailyReferences:
-    def __init__(self, agent, daily):
+    def __init__(self, agent, daily, construction_language='zh'):
         self.agent, self.daily = agent, daily
+        self.construction_language = construction_language
         self.env = getattr(agent, 'env', {})
 
     @property
@@ -72,7 +73,9 @@ class _WithDailyReferences:
         for relative, value in self._references().items():
             atomic_json(workspace / relative, value)
         try:
-            return _initial(self.agent, workspace, prompt + DAILY_REFERENCE_PROMPT, remaining_timeout)
+            from graph_context_mem.build.language import select_prompt
+            return _initial(self.agent, workspace, prompt + select_prompt('week_daily_reference',
+                            self.construction_language, DAILY_REFERENCE_PROMPT), remaining_timeout)
         finally:
             _verify_snapshot(workspace, self._hashes())
 
@@ -176,9 +179,13 @@ def replay_workspace_weeks(workspace, *, agent=None, config=None):
         if config.timezone != manifest['timezone']:
             raise ValueError('Weekly Replay timezone must match calendar timezone')
         nonempty = any(daily_nodes.values())
+        from graph_context_mem.build.language import check_workspace_language, check_agent_language, select_prompt
+        check_workspace_language(manifest, config.construction_language)
         base_agent = agent
         if nonempty and base_agent is None:
-            base_agent = ClaudeCodeWeeklyAgent(timeout_seconds=config.timeout_seconds)
+            base_agent = ClaudeCodeWeeklyAgent(timeout_seconds=config.timeout_seconds,
+                construction_language=config.construction_language)
+        check_agent_language(base_agent, config.construction_language)
         signature = _signature(base_agent) if nonempty else {'empty_calendar_stage': 'v1'}
         from graph_context_mem.observability.progress import current_stage,model_name
         progress=current_stage()
@@ -215,9 +222,10 @@ def replay_workspace_weeks(workspace, *, agent=None, config=None):
                 relations = [edges[key] for key in sorted(edges)]
                 fingerprint = digest({'format': 'calendar-weekly-v1', 'week': week,
                     'nodes': members, 'edges': relations, 'daily': daily, 'agent': signature,
-                    'prompt': WEEKLY_REPLAY_PROMPT + WEEKLY_COVERAGE_INSTRUCTIONS,
-                    'system_prompt': WEEKLY_REPLAY_SYSTEM_PROMPT,
-                    'reference_prompt': DAILY_REFERENCE_PROMPT})
+                    'prompt': select_prompt('week', config.construction_language, WEEKLY_REPLAY_PROMPT)
+                        + select_prompt('week_coverage', config.construction_language, WEEKLY_COVERAGE_INSTRUCTIONS),
+                    'system_prompt': select_prompt('week_system', config.construction_language, WEEKLY_REPLAY_SYSTEM_PROMPT),
+                    'reference_prompt': select_prompt('week_daily_reference', config.construction_language, DAILY_REFERENCE_PROMPT)})
                 checkpoint = private / 'checkpoints' / (week['path'] + '.json')
                 public = root / week['path'] / 'replay.json'
                 if checkpoint.exists() and signature is not None:
@@ -238,11 +246,14 @@ def replay_workspace_weeks(workspace, *, agent=None, config=None):
                                 'private_result_path': str(result_path), 'fingerprint': fingerprint,
                                 'duration_seconds': round(time.monotonic() - start, 6)}
                 attempt = Path(tempfile.mkdtemp(prefix=week['path'] + '-', dir=private / 'attempts'))
+                from graph_context_mem.build.language import bind_output_language
+                bind_output_language(attempt, config.construction_language)
                 atomic_json(attempt / 'input-binding.json', {'fingerprint': fingerprint,
                     'week': week, 'daily_digests': {day: digest(value) for day, value in daily.items()}})
                 batch = run_weekly_replay(members, start_date=week['start_date'], end_date=week['end_date'],
-                    output_dir=attempt, edges=relations, agent=_WithDailyReferences(base_agent, daily),
+                    output_dir=attempt, edges=relations, agent=_WithDailyReferences(base_agent, daily, config.construction_language),
                     config=WeeklyReplayConfig(workers=1, timeout_seconds=config.timeout_seconds,
+                        construction_language=config.construction_language,
                         max_corrections=config.max_corrections, max_regenerations=config.max_regenerations))
                 metadata = batch['weeks'][0]
                 atomic_json(attempt / 'batch.json', batch)

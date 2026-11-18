@@ -29,8 +29,11 @@ class ProjectEvolutionConfig:
     merge_mode: str = 'incremental_single'
     max_corrections: int = 5
     max_regenerations: int = 3
+    construction_language: str = 'zh'
 
     def __post_init__(self):
+        from graph_context_mem.build.language import validate_language
+        validate_language(self.construction_language)
         if self.merge_mode not in ('legacy', 'incremental_pairs', 'incremental_single'):
             raise ValueError('merge_mode must be legacy, incremental_pairs or incremental_single')
         for field in ('max_corrections', 'max_regenerations'):
@@ -90,7 +93,7 @@ def _snapshot(workspace):
     return result
 
 
-def _workspace(root, prior, windows, catalog, agent, prompt_builder=None):
+def _workspace(root, prior, windows, catalog, agent, prompt_builder=None, *, construction_language='zh'):
     folder = private_dir(root / 'workspaces' / ('batch-' + uuid.uuid4().hex))
     for name in ('previous', 'windows', 'evidence'): private_dir(folder / name)
     _write(folder / 'previous/state.json', compact_state(prior))
@@ -130,7 +133,7 @@ def _workspace(root, prior, windows, catalog, agent, prompt_builder=None):
     generation = getattr(agent, 'generation_config', getattr(agent, 'config', None))
     input_limit = getattr(agent, 'prompt_input_limit', None)
     prompt = (prompt_builder or build_prompt)(overview, max_input_chars=input_limit(folder) if callable(input_limit)
-                          else getattr(generation, 'max_input_chars', None))
+                          else getattr(generation, 'max_input_chars', None), construction_language=construction_language)
     _write(folder / 'prompt.md', prompt, text=True)
     return folder, prompt
 
@@ -152,6 +155,8 @@ def _receipt(error, agent, root=None):
 def run_project_evolution(monthly_results, *, monthly_run, output_dir, agent=None,
                           config=ProjectEvolutionConfig(), prepare_only=False, node_catalog=None):
     """Return metadata only; failed attempts never replace the published pointer."""
+    from graph_context_mem.build.language import check_agent_language
+    check_agent_language(agent, config.construction_language)
     if config.merge_mode in ('incremental_pairs', 'incremental_single'):
         from graph_context_mem.build.merge.incremental import run_incremental_project_evolution
         return run_incremental_project_evolution(monthly_results, monthly_run=monthly_run,
@@ -171,6 +176,11 @@ def run_project_evolution(monthly_results, *, monthly_run, output_dir, agent=Non
                     pending_window_ids=[w['id'] for w in windows if w['id'] not in state['processed_window_ids']])
                 return result
             schedule = dict(monthly_step_days=config.monthly_step_days, batch_size=3, stride=2)
+            if config.construction_language != 'zh':
+                from graph_context_mem.build.language import select_prompt
+                schedule['construction_language'] = config.construction_language
+                schedule['construction_prompt_sha256'] = hashlib.sha256((select_prompt('merge_system',
+                    config.construction_language, '') + select_prompt('merge', config.construction_language, '')).encode()).hexdigest()
             hashes = {w['id']: digest(w) for w in windows}
             if state['config'] is not None and state['config'] != schedule:
                 raise ValueError('Committed schedule configuration conflict')
@@ -199,11 +209,15 @@ def run_project_evolution(monthly_results, *, monthly_run, output_dir, agent=Non
                 incoming = [w for w in selected if w['id'] not in state['source_fingerprints']]
                 needs_model = any(w['nodes'] for w in incoming)
                 if needs_model and not prepare_only and agent is None:
-                    agent = ClaudeCodeProjectEvolutionAgent(timeout_seconds=config.timeout_seconds)
+                    agent = ClaudeCodeProjectEvolutionAgent(timeout_seconds=config.timeout_seconds,
+                        construction_language=config.construction_language)
                 if progress:
                     if agent:progress.configure(model=model_name(agent))
                     progress.phase('等待 Agent 合并' if needs_model else '合并空窗口',item_id=' + '.join(batch_ids))
-                workspace, prompt = _workspace(root, state, selected, catalog, agent)
+                from graph_context_mem.build.language import check_agent_language
+                check_agent_language(agent, config.construction_language)
+                workspace, prompt = _workspace(root, state, selected, catalog, agent,
+                    construction_language=config.construction_language)
                 result['workspace_paths'].append(str(workspace))
                 if prepare_only:
                     result.update(status='prepared', pending_window_ids=[w['id'] for w in windows if w['id'] not in prefix])
@@ -255,6 +269,7 @@ def main(argv=None):
     for name in ('monthly-dir', 'monthly-manifest', 'output-dir'): parser.add_argument('--' + name, required=True)
     parser.add_argument('--monthly-step-days', type=int, default=14)
     parser.add_argument('--timeout-seconds', type=int, default=1800)
+    parser.add_argument('--construction-language', choices=('zh', 'en'), default='zh')
     parser.add_argument('--agent-path', default='/example/baseline/ClaudeCode.js')
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--merge-mode', choices=('incremental_pairs', 'incremental_single', 'legacy'), default='incremental_single')
@@ -264,7 +279,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         config = ProjectEvolutionConfig(args.monthly_step_days, args.timeout_seconds, args.finalize_tail,
-                                        merge_mode=args.merge_mode)
+                                        merge_mode=args.merge_mode, construction_language=args.construction_language)
         windows = _public_results(args.monthly_dir, weekly=True)
         metadata = _read_json(safe_path(args.monthly_manifest))
         nodes = None
@@ -277,12 +292,17 @@ def main(argv=None):
                 parse_float=_finite_float) for line in path.read_text(encoding='utf-8').splitlines() if line.strip())
         class Agent:
             def run(self, workspace, prompt):
-                return ClaudeCodeProjectEvolutionAgent(args.agent_path, timeout_seconds=args.timeout_seconds).run(workspace, prompt)
+                return ClaudeCodeProjectEvolutionAgent(args.agent_path, timeout_seconds=args.timeout_seconds,
+                    construction_language=args.construction_language).run(workspace, prompt)
 
             def prompt_input_limit(self, workspace):
                 from graph_context_mem.build.month.agent import prompt_content_limit
+                from graph_context_mem.build.language import select_prompt, output_instruction
+                system = select_prompt('merge_system', args.construction_language, PROJECT_REUSE_SYSTEM_PROMPT)
+                if args.construction_language == 'en':
+                    system += output_instruction('en')
                 return prompt_content_limit(workspace, 'project-evolution-result.json', self.generation_config.max_input_chars,
-                                            system_prompt=PROJECT_REUSE_SYSTEM_PROMPT)
+                                            system_prompt=system)
 
             @property
             def generation_config(self):
@@ -294,8 +314,9 @@ def main(argv=None):
             # Let the controller validate/wait before any provider setup when a
             # single-mode bootstrap cannot yet have two source windows.
             defer_single_bootstrap = args.merge_mode == 'incremental_single' and len(windows) < 2
-            selected_agent = (DeltaPreparationBudget() if args.prepare_only else
-                ClaudeCodeIncrementalProjectEvolutionAgent(args.agent_path, timeout_seconds=args.timeout_seconds)
+            selected_agent = (DeltaPreparationBudget(args.construction_language) if args.prepare_only else
+                ClaudeCodeIncrementalProjectEvolutionAgent(args.agent_path, timeout_seconds=args.timeout_seconds,
+                    construction_language=args.construction_language)
                 if not defer_single_bootstrap and any(w.get('nodes') or w.get('node_ids') for w in windows) else None)
         else:
             selected_agent = Agent()

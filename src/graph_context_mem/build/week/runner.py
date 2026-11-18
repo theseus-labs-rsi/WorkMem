@@ -39,8 +39,11 @@ class WeeklyReplayConfig:
     timeout_seconds: int = 1800
     max_corrections: int = 5
     max_regenerations: int = 3
+    construction_language: str = 'zh'
 
     def __post_init__(self):
+        from graph_context_mem.build.language import validate_language
+        validate_language(self.construction_language)
         for field in ('max_corrections', 'max_regenerations'):
             if type(getattr(self, field)) is not int or getattr(self, field) < 0:
                 raise ValueError(f'{field} must be a nonnegative integer')
@@ -284,7 +287,11 @@ class ClaudeCodeWeeklyAgent:
     requires_project_summaries = True
 
     def __init__(self, agent_path='/example/baseline/ClaudeCode.js',
-                 node_executable='node', timeout_seconds=1800, env=None, *, config=None):
+                 node_executable='node', timeout_seconds=1800, env=None, *, config=None, construction_language='zh'):
+        from graph_context_mem.build.language import validate_language
+        from graph_context_mem.build.week.prompt import weekly_system_prompt
+        self.construction_language = validate_language(construction_language)
+        self.system_prompt = weekly_system_prompt(construction_language)
         from graph_context_mem.providers.generation import GenerationConfig, generation_model
         self.agent_path = str(agent_path)
         self.node_executable = str(node_executable)
@@ -330,7 +337,7 @@ class ClaudeCodeWeeklyAgent:
     def _execute(self, workspace, prompt, attempt, remaining_timeout, *, session=None):
         from graph_context_mem.providers.generation import check_input_chars
         from graph_context_mem.agent.native_trace import save_native_trace_index
-        check_input_chars(WEEKLY_REPLAY_SYSTEM_PROMPT, prompt, self.config.max_input_chars)
+        check_input_chars(self.system_prompt, prompt, self.config.max_input_chars)
         timeout = self.timeout_seconds if remaining_timeout is None else min(
             self.timeout_seconds, remaining_timeout)
         if not math.isfinite(timeout) or timeout <= 0:
@@ -351,7 +358,7 @@ class ClaudeCodeWeeklyAgent:
             'cwd': str(workspace), 'timeout': timeout,
             'strictMcpConfig': True, 'settingSources': [], 'mcpServers': {},
             'systemPrompt': {'type': 'preset', 'preset': 'claude_code',
-                             'append': WEEKLY_REPLAY_SYSTEM_PROMPT},
+                             'append': self.system_prompt},
             'customProvider': {'apiKeyEnv': 'ARK_API_KEY',
                 'baseUrl': 'https://provider.invalid/api/compatible',
                 'modelName': self.config.model}}]}
@@ -408,6 +415,8 @@ class ClaudeCodeWeeklyAgent:
 
 def run_weekly_replay(nodes, *, start_date, end_date, output_dir, edges=(), agent=None,
                       config=WeeklyReplayConfig()):
+    from graph_context_mem.build.language import check_agent_language, bind_output_language
+    check_agent_language(agent, config.construction_language)
     start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
     if start > end:
         raise ValueError('start_date must not exceed end_date')
@@ -442,12 +451,16 @@ def run_weekly_replay(nodes, *, start_date, end_date, output_dir, edges=(), agen
             raise FileExistsError('Weekly target already exists; use a fresh output directory')
         periods.append((cursor, last, workspace, destination))
         cursor = last + timedelta(days=1)
+    bind_output_language(output, config.construction_language)
     for directory in (output, output / 'workspaces', output / 'results'):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Reserve every workspace before starting any Agent; mkdir also protects concurrent collisions.
     for _, _, workspace, _ in periods:
         workspace.mkdir(mode=0o700)
-    agent = agent if agent is not None else ClaudeCodeWeeklyAgent(timeout_seconds=config.timeout_seconds)
+    from graph_context_mem.build.language import check_agent_language
+    agent = agent if agent is not None else ClaudeCodeWeeklyAgent(timeout_seconds=config.timeout_seconds,
+        construction_language=config.construction_language)
+    check_agent_language(agent, config.construction_language)
 
     def explore(period):
         first, last, workspace, destination = period
@@ -516,6 +529,7 @@ def main(argv=None):
     parser.add_argument('--end-date', required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--workers', type=int, default=8)
+    parser.add_argument('--construction-language', choices=('zh', 'en'), default='zh')
     parser.add_argument('--agent-path', default='/example/baseline/ClaudeCode.js')
     parser.add_argument('--timeout-seconds', type=int, default=1800)
     parser.add_argument('--max-corrections', '--weekly-max-corrections', type=int, default=5)
@@ -533,11 +547,13 @@ def main(argv=None):
         else:
             nodes_path, edges_path = args.nodes_file, args.edges_file
         config = WeeklyReplayConfig(workers=args.workers, timeout_seconds=args.timeout_seconds,
-            max_corrections=args.max_corrections, max_regenerations=args.max_regenerations)
+            max_corrections=args.max_corrections, max_regenerations=args.max_regenerations,
+            construction_language=args.construction_language)
         batch = run_weekly_replay(_read_jsonl(nodes_path), start_date=args.start_date,
             end_date=args.end_date, output_dir=args.output_dir,
             edges=_read_jsonl(edges_path) if edges_path else (), config=config,
-            agent=ClaudeCodeWeeklyAgent(args.agent_path, timeout_seconds=args.timeout_seconds))
+            agent=ClaudeCodeWeeklyAgent(args.agent_path, timeout_seconds=args.timeout_seconds,
+                construction_language=args.construction_language))
     except (ValueError, OSError) as error:
         print(f'Weekly replay preflight failed ({type(error).__name__})', file=sys.stderr)
         return 2

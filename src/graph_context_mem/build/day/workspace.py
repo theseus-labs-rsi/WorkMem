@@ -5,10 +5,10 @@ from graph_context_mem.build.workspace import atomic_json, load_workspace, read_
 from graph_context_mem.build.day.schema import validate_daily_result
 
 
-def create_generator():
+def create_generator(construction_language='zh'):
     from graph_context_mem.build.day.agent import ClaudeCodeDailyReplayAgent
     from graph_context_mem.providers.generation import GenerationConfig
-    return ClaudeCodeDailyReplayAgent(GenerationConfig.from_env('daily_replay'))
+    return ClaudeCodeDailyReplayAgent(GenerationConfig.from_env('daily_replay'), construction_language=construction_language)
 
 
 class _EmptyGenerator:
@@ -30,6 +30,10 @@ def replay_workspace(workspace, *, generator=None, config=None):
     config = config or DailyReplayConfig(workers=24)
     with workspace_lock(workspace) as root:
         manifest, daily, _ = load_workspace(root, require_summaries=True)
+        from graph_context_mem.build.language import check_workspace_language, check_agent_language
+        check_workspace_language(manifest, config.construction_language)
+        if generator is not None:
+            check_agent_language(generator, config.construction_language)
         if config.timezone != manifest['timezone']:
             raise ValueError('Daily Replay timezone must match workspace timezone')
         calendar = {day['date']: day['path'] for day in manifest['days']}
@@ -76,7 +80,8 @@ def replay_workspace(workspace, *, generator=None, config=None):
                 if public.exists():
                     public.unlink()
             if generator is None:
-                generator = create_generator() if nodes else _EmptyGenerator()
+                generator = (create_generator() if config.construction_language == 'zh' else
+                             create_generator(config.construction_language)) if nodes else _EmptyGenerator()
             if progress:progress.configure(model=model_name(generator))
             runner = DailyReplayRunner(generator, config, progress_callback=publish)
             runner.run(nodes, min(calendar), max(calendar), output)

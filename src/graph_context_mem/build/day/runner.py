@@ -31,8 +31,11 @@ CACHE_FORMAT = 'daily-replay-cache-v1'
 class DailyReplayConfig:
     workers: int = 24
     timezone: str = 'Asia/Shanghai'
+    construction_language: str = 'zh'
 
     def __post_init__(self):
+        from graph_context_mem.build.language import validate_language
+        validate_language(self.construction_language)
         if type(self.workers) is not int or self.workers < 1:
             raise ValueError('Daily Replay workers must be a positive integer')
         try:
@@ -260,6 +263,11 @@ class DailyReplayRunner:
     def __init__(self, generator: TextGenerator, config: DailyReplayConfig | None = None, *, progress_callback=None):
         self.generator = generator
         self.config = config or DailyReplayConfig()
+        from graph_context_mem.build.day.prompt import daily_system_prompt
+        from graph_context_mem.build.language import check_agent_language
+        check_agent_language(generator, self.config.construction_language)
+        self.system = daily_system_prompt(self.config.construction_language)
+        self.semantic_system = daily_system_prompt(self.config.construction_language, semantic=True)
         self.progress_callback = progress_callback
 
     def run(self, nodes, start_date, end_date, output_dir):
@@ -274,6 +282,8 @@ class DailyReplayRunner:
         # Generators without an explicit model signature may run, but cannot resume.
         signature = json.loads(json.dumps(signature, allow_nan=False))
         root = Path(output_dir)
+        from graph_context_mem.build.language import bind_output_language
+        bind_output_language(root, self.config.construction_language)
         root.mkdir(parents=True, exist_ok=True)
         private = root / '.daily-replay'
         private.mkdir(mode=0o700, exist_ok=True)
@@ -300,11 +310,11 @@ class DailyReplayRunner:
         # input bodies and every semantic instruction remain fingerprinted.
         semantic_signature = signature
         if (isinstance(signature, dict) and isinstance(signature.get('instructions'), str)
-                and signature['instructions'].startswith(DAILY_REPLAY_SYSTEM)):
-            semantic_signature = {**signature, 'instructions': DAILY_REPLAY_SEMANTIC_SYSTEM
-                                  + signature['instructions'][len(DAILY_REPLAY_SYSTEM):]}
+                and signature['instructions'].startswith(self.system)):
+            semantic_signature = {**signature, 'instructions': self.semantic_system
+                                  + signature['instructions'][len(self.system):]}
         fingerprint = _digest({'date': day, 'nodes': nodes, 'timezone': self.config.timezone,
-            'prompt_version': DAILY_REPLAY_PROMPT_VERSION, 'system': DAILY_REPLAY_SEMANTIC_SYSTEM,
+            'prompt_version': DAILY_REPLAY_PROMPT_VERSION, 'system': self.semantic_system,
             'prompt': None if hasattr(self.generator, 'generate_day') else render_daily_replay_prompt(day, nodes),
             'model': semantic_signature, 'input_limit': limit})
 
@@ -360,14 +370,14 @@ class DailyReplayRunner:
                 if not agent_mode:
                     prompt = render_daily_replay_prompt(day, nodes)
                     try:
-                        check_input_chars(DAILY_REPLAY_SYSTEM, prompt, limit)
+                        check_input_chars(self.system, prompt, limit)
                     except ValueError:
-                        return fail('input_too_large', actual_chars=len(DAILY_REPLAY_SYSTEM) + len(prompt), allowed_chars=limit)
+                        return fail('input_too_large', actual_chars=len(self.system) + len(prompt), allowed_chars=limit)
                 try:
                     if agent_mode:
                         payload = self.generator.generate_day(day, nodes, private)
                     else:
-                        payload = self.generator.generate_json(system=DAILY_REPLAY_SYSTEM, prompt=prompt)
+                        payload = self.generator.generate_json(system=self.system, prompt=prompt)
                 except GenerationParseError as error:
                     return fail('invalid_output', field_path=error.field_path, parse_code=error.code,
                                 generation_diagnostic=error.private_diagnostic)

@@ -1,5 +1,6 @@
 """Daily Replay prompt, versioned independently of legacy construction."""
 import json
+from graph_context_mem.build.language import ZH_OUTPUT, select_prompt
 
 DAILY_REPLAY_PROMPT_VERSION = 'daily-replay-v3-key-value-summary'
 DAILY_REPLAY_SEMANTIC_SYSTEM = """你负责对一个自然日的工作记录做 Replay。输入中的 nodes 全部属于同一天，
@@ -48,7 +49,13 @@ DAILY_OUTPUT_INSTRUCTIONS = """\n交付格式补充：仅输出 summary 和 memo
 但不得用大段原文或完整原始记录代替总结。原文保留在独立节点文件中，引用使用准确 node_id。\n"""
 from graph_context_mem.common.content_status import CONTENT_STATUS_INSTRUCTIONS
 DAILY_REPLAY_SEMANTIC_SYSTEM += CONTENT_STATUS_INSTRUCTIONS
+DAILY_REPLAY_SEMANTIC_SYSTEM += ZH_OUTPUT
 DAILY_REPLAY_SYSTEM = DAILY_REPLAY_SEMANTIC_SYSTEM + DAILY_OUTPUT_INSTRUCTIONS
+
+
+def daily_system_prompt(construction_language='zh', *, semantic=False):
+    base = select_prompt('day_semantic', construction_language, DAILY_REPLAY_SEMANTIC_SYSTEM)
+    return base if semantic else base + select_prompt('day_output', construction_language, DAILY_OUTPUT_INSTRUCTIONS)
 
 
 def render_daily_replay_prompt(day, nodes):

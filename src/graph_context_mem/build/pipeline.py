@@ -34,6 +34,8 @@ def summarize_workspace(workspace, *, generator=None, config=NodeSummaryConfig()
     owned = generator is None
     with workspace_lock(workspace) as root:
         manifest, daily, _ = load_workspace(root)
+        from graph_context_mem.build.language import check_workspace_language
+        check_workspace_language(manifest, config.construction_language)
         rows = [row for values in daily.values() for row in values]
         manifest = {**manifest, "status": "summarizing"}
         if "failure" in manifest:
@@ -91,6 +93,8 @@ def _commands(subparsers):
             "index-vectors":"Backfill persistent vectors without generation or Replay"}[command])
         parser.set_defaults(workspace_command=command)
         parser.add_argument("--workspace", type=Path, required=True)
+        parser.add_argument('--construction-language', choices=('zh', 'en'), default='zh',
+                            help='Language of generated summaries and Memory; source text is unchanged')
         parser.add_argument('--progress',choices=('auto','bar','plain','off'),default='auto')
         parser.add_argument('--log-dir',type=Path,default=None)
         parser.add_argument('--log-interval',type=float,default=10)
@@ -174,13 +178,21 @@ def _prepare_args(args):
             if output == source or output in source.parents or source in output.parents:
                 raise ValueError("workspace overlaps source artifact directory")
     return prepare_workspace(nodes, edges, args.workspace, start_date=args.start_date, end_date=args.end_date,
-                             source_identity=identity, source_attachments=attachments)
+                             source_identity=identity, source_attachments=attachments,
+                             construction_language=getattr(args, 'construction_language', 'zh'))
 
 
 def _run_workspace_args(args, *, generator=None, replay_generator=None, weekly_agent=None,
                        monthly_agent=None, evolution_agent=None):
     try:
         command = args.workspace_command
+        from graph_context_mem.build.language import validate_language, check_workspace_language
+        language = validate_language(getattr(args, 'construction_language', 'zh'))
+        # Fail before invalidating stages or creating progress artifacts.
+        if (Path(args.workspace) / 'manifest.json').exists():
+            with workspace_lock(args.workspace) as root:
+                manifest, _, _ = load_workspace(root)
+                check_workspace_language(manifest, language)
         if command=='index-vectors':
             result=call_step('vectors',sync_vectors_after_stage,args,args.vector_stage)
             if current_run():result={**result,'build_logs':str(current_run().log_dir)}
@@ -194,7 +206,8 @@ def _run_workspace_args(args, *, generator=None, replay_generator=None, weekly_a
                 vector_reports[stage]={'status':'failed','error_type':type(error).__name__,
                     'reason':'Vector synchronization failed; successful Replay artifacts are unchanged'}
         config = NodeSummaryConfig(summary_max_chars=getattr(args, "summary_max_chars", 1000),
-            top_summary_max_chars=getattr(args, "top_summary_max_chars", 1000), workers=getattr(args, "workers", 24))
+            top_summary_max_chars=getattr(args, "top_summary_max_chars", 1000), workers=getattr(args, "workers", 24),
+            construction_language=language)
         if command in {'build', 'summarize', 'replay-days', 'replay-weeks'}:
             from graph_context_mem.build.month.workspace import invalidate_monthly_replay
             invalidate_monthly_replay(args.workspace, f'upstream stage requested by workspace {command}')
@@ -226,7 +239,7 @@ def _run_workspace_args(args, *, generator=None, replay_generator=None, weekly_a
             from graph_context_mem.build.day.runner import DailyReplayConfig
             from graph_context_mem.build.day.workspace import replay_workspace
             replay = call_step('day',replay_workspace,args.workspace, generator=replay_generator,
-                                      config=DailyReplayConfig(workers=args.replay_workers))
+                                      config=DailyReplayConfig(workers=args.replay_workers, construction_language=language))
             report = {**report, 'status': replay['status'], 'daily_replay': replay} if command == 'build' else replay
             if replay['status']=='complete':index_stage('day')
         if command == 'replay-weeks' or command == 'build' and report['status'] == 'complete':
@@ -234,6 +247,7 @@ def _run_workspace_args(args, *, generator=None, replay_generator=None, weekly_a
             from graph_context_mem.build.week.workspace import replay_workspace_weeks
             weekly = call_step('week',replay_workspace_weeks,args.workspace, agent=weekly_agent,
                 config=WeeklyReplayConfig(workers=args.weekly_workers,
+                    construction_language=language,
                     timeout_seconds=args.weekly_timeout_seconds,
                     max_corrections=args.weekly_max_corrections,
                     max_regenerations=args.weekly_max_regenerations))
@@ -246,6 +260,7 @@ def _run_workspace_args(args, *, generator=None, replay_generator=None, weekly_a
                 window_limit=getattr(args, 'monthly_window_limit', None),
                 seed_candidates=read_object(args.monthly_seed_candidates) if getattr(args, 'monthly_seed_candidates', None) else None,
                 config=MonthlyReplayConfig(workers=args.monthly_workers, step_days=args.monthly_step_days,
+                    construction_language=language,
                     timeout_seconds=args.monthly_timeout_seconds,
                     max_corrections=getattr(args, 'monthly_max_corrections', 5),
                     max_regenerations=getattr(args, 'monthly_max_regenerations', 3)))
@@ -256,7 +271,8 @@ def _run_workspace_args(args, *, generator=None, replay_generator=None, weekly_a
                 and report['status'] in {'complete', 'waiting'}):
             from graph_context_mem.build.merge.workspace import merge_workspace_months
             final = call_step('merge',merge_workspace_months,args.workspace, agent=evolution_agent,
-                timeout_seconds=args.evolution_timeout_seconds, merge_mode=args.merge_mode)
+                timeout_seconds=args.evolution_timeout_seconds, merge_mode=args.merge_mode,
+                construction_language=language)
             report = {**(report if command != 'merge-months' else {}), 'status': final['status'], 'project_evolution': final}
             if final['status'] in {'complete','waiting'}:index_stage('final')
         if vector_reports:report={**report,'vector_indexes':vector_reports}
@@ -271,6 +287,11 @@ def _run_workspace_args(args, *, generator=None, replay_generator=None, weekly_a
 def run_workspace_args(args,**providers):
     from graph_context_mem.observability.progress import BuildRun,plan
     try:
+        from graph_context_mem.build.language import check_workspace_language
+        if (Path(args.workspace) / 'manifest.json').exists():
+            with workspace_lock(args.workspace) as root:
+                existing, _, _ = load_workspace(root)
+                check_workspace_language(existing, getattr(args, 'construction_language', 'zh'))
         interval=getattr(args,'log_interval',10)
         if interval<0:raise ValueError('log-interval must be nonnegative')
         with BuildRun(args.workspace,plan(args.workspace_command,getattr(args,'monthly_window_limit',None)),
