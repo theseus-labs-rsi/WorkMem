@@ -12,17 +12,24 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
-Hippocampus turns workspace records into searchable long-term memory. It summarizes individual records, organizes them through daily, weekly, and monthly Replay, and consolidates projects and memory. Agents can browse projects and time windows, search by keyword or vector, and follow references back to original evidence.
+## What is Hippocampus?
 
-## Overview
+**Hippocampus is an agent memory framework for long-running work. It implements the paper’s Evolving Workspace Memory formulation.** A request such as “update the project plan” depends on earlier decisions, later changes to scope, and work that has already been completed. Hippocampus helps agents recover these unstated requirements from the work history and determine which ones still apply.
+
+The framework distinguishes **Context** from **Memory**. Context organizes documents, messages, meetings, and agent traces while preserving their original content, timestamps, and relationships. Memory distills that evidence into a revisable understanding of the current goals, decisions, and constraints, as well as methods and experience that may carry forward. Agents can trace memory back to the original records to verify its basis and scope.
+
+## How it works
 
 ![Hippocampus framework overview](docs/figures/framework-overview.png)
 
-The input retains original text, timestamps, and relationships. Replay connects related activity and extracts reusable facts, procedures, preferences, and experience with links to the evidence. During a task, an Agent can browse the index, expand related records, and read originals through MCP. New work records and Agent deliverables can inform subsequent builds.
+1. **Collect and organize Context.** Imported records retain their source, time, and relationships. Node summaries provide entry points to the originals. Daily Replay reconstructs a day of work, weekly Replay connects seven consecutive days, and monthly Replay aggregates four consecutive weeks. Shared evidence helps align projects across adjacent monthly windows before new developments are consolidated into the project history.
+2. **Construct and reconcile Memory.** Each Replay level proposes facts, procedures, preferences, and experiences with evidence references and a scope of applicability. The system checks the references and their time range, then compares candidates with existing Memory. New evidence can add, reinforce, or revise an item. Unresolved conflicts and candidates awaiting confirmation retain their status.
+3. **Retrieve evidence as the task unfolds.** The agent chooses the scope and level that fit its current information need. MCP provides tools to browse, search, expand relationships, and read originals. Keyword and prebuilt vector indexes can help locate candidates. The agent can start from a project view or time window and follow references to verify a decision, or search the relevant level directly.
+4. **Update Memory over time.** New workspace records, agent deliverables, and user feedback can enter subsequent construction rounds. Replay organizes the new evidence, and consolidation updates the existing project history and Memory so future tasks can build on the latest outcomes.
 
 ![Hierarchical Replay across daily, weekly, and monthly windows](docs/figures/temporal-replay.png)
 
-Daily Replay reconstructs the day's activity. Weekly Replay connects seven days of work, and each monthly window aggregates four consecutive weeks. Overlap helps align projects across windows before new developments are merged into the cumulative state. The paper figure illustrates a 21-day stride and overlapping consolidation batches. The CLI defaults to a 14-day stride and `incremental_single` consolidation.
+The paper figure shows 28-day windows with a 21-day stride and overlapping consolidation batches. The current CLI defaults to a 14-day stride and the `incremental_single` consolidation mode.
 
 ## 1. Installation and configuration
 
