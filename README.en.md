@@ -12,6 +12,16 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
+## Vision: Help agents understand what the work requires next
+
+![The same instruction leads to different tasks under different work histories](docs/figures/vision-example.png)
+
+“Write a paper on our retrieval system, including its design and evaluation.” For an enterprise team, that may mean demonstrating latency and cost improvements from deployment while respecting disclosure constraints. For a research team, the same request may call for explaining failures on long documents and validating a new method with public benchmarks and ablations. Both teams need a paper. Their work histories determine its objectives, evaluation, and acceptance criteria.
+
+**An agent can retrieve the relevant records and still misunderstand the task.** Search may return both an earlier plan and a later approved change. Their relationship and scope determine which requirements apply today. Without that judgment, users have to restate prior decisions and explain what they imply each time they delegate work.
+
+We want agents to recover unstated requirements from evidence and revise their understanding as new decisions, work outcomes, and feedback arrive, so the next task can build on what has already happened.
+
 ## What is Hippocampus?
 
 **Hippocampus is an agent memory framework for long-running work. It implements the paper’s Evolving Workspace Memory formulation.** A request such as “update the project plan” depends on earlier decisions, later changes to scope, and work that has already been completed. Hippocampus helps agents recover these unstated requirements from the work history and determine which ones still apply.
