@@ -1,12 +1,12 @@
-# GraphMem
+# Hippocampus
 
-GraphMem 将已有工作记录组织成可查询的长期记忆。构建从源节点和关系开始，生成节点摘要、日／周／月 Replay，再合并项目和 Memory。查询时，Agent 可从项目和时间目录下钻，结合关键词或向量搜索定位记录，最后分页读取原始证据。
+Hippocampus 将已有工作记录组织成可查询的长期记忆。构建从源节点和关系开始，生成节点摘要、日／周／月 Replay，再合并项目和 Memory。查询时，Agent 可从项目和时间目录下钻，结合关键词或向量搜索定位记录，最后分页读取原始证据。
 
 首次接入需要准备四样东西：**一批可读的源数据、模型配置、兼容的 ClaudeCode.js 运行器，以及一个独立的可写工作区**。以下以分层构建和 Replay 查询为主线。
 
 ## 方案概览
 
-![GraphMem 框架总览](docs/figures/framework-overview.png)
+![Hippocampus 框架总览](docs/figures/framework-overview.png)
 
 接入时保留工作记录的原文、时间和关系。构建先为每条记录生成摘要，再通过分层 Replay 串联同一活动的进展，提炼可复用的事实、流程、偏好和经验，并保留对应的原始证据引用。任务 Agent 可以通过 MCP 从项目或时间目录定位相关内容，沿引用展开关联记录，按需读取原文。新的工作记录和 Agent 交付物可以纳入后续构建，推动项目状态和记忆更新。
 
@@ -17,8 +17,8 @@ GraphMem 将已有工作记录组织成可查询的长期记忆。构建从源�
 ## 1. 安装与配置
 
 ```bash
-git clone --branch feat/four-tool-retrieval git@github.com:RaymondTang2003/GraphMem.git
-cd GraphMem
+git clone --branch feat/four-tool-retrieval git@github.com:RaymondTang2003/GraphMem.git Hippocampus
+cd Hippocampus
 python3.11 -m venv .venv                 # Python 3.11 或更高
 .venv/bin/python -m pip install -e '.[dev]'
 npm ci                                   # 建议使用 Node.js 22
@@ -41,7 +41,7 @@ bash graphmem.sh --help
 
 ### 输入文件
 
-GraphMem 接收两个 UTF-8 JSONL 文件。每个非空行是一个独立 JSON 对象，整个文件不包在数组中。上游负责把文档、消息或操作记录整理成节点，并按需提供它们之间的关系。
+Hippocampus 接收两个 UTF-8 JSONL 文件。每个非空行是一个独立 JSON 对象，整个文件不包在数组中。上游负责把文档、消息或操作记录整理成节点，并按需提供它们之间的关系。
 
 | 文件 | 字段 | 含义 |
 | --- | --- | --- |
@@ -72,9 +72,9 @@ GraphMem 接收两个 UTF-8 JSONL 文件。每个非空行是一个独立 JSON �
 `graph_date` 接受 `YYYY-MM-DD` 或带时区的 ISO 时间戳。日期按 Asia/Shanghai 分组，周以周一开始。空日期记录单独保留，未进入日级 Replay。构建日期参数要成对提供，首尾均包含，省略时按有日期节点的完整区间处理。
 
 ```bash
-NODES_FILE=/srv/graphmem/sources/team-v1/nodes.jsonl
-EDGES_FILE=/srv/graphmem/sources/team-v1/edges.jsonl
-REPLAY_WORKSPACE=/srv/graphmem/replays/team-v1
+NODES_FILE=/srv/hippocampus/sources/team-v1/nodes.jsonl
+EDGES_FILE=/srv/hippocampus/sources/team-v1/edges.jsonl
+REPLAY_WORKSPACE=/srv/hippocampus/replays/team-v1
 
 # 不调模型。先验证和快照输入，也可让后续 build 直接完成这一步。
 PYTHONPATH="$PWD/src" .venv/bin/python -m graph_context_mem.build.pipeline prepare \
@@ -130,14 +130,14 @@ Replay MCP 为只读 stdio 服务，由客户端启动。以下是通用配置�
 ```json
 {
   "mcpServers": {
-    "graphmem": {
-      "command": "/absolute/path/to/GraphMem/.venv/bin/python",
+    "hippocampus": {
+      "command": "/absolute/path/to/Hippocampus/.venv/bin/python",
       "args": [
         "-m", "graph_context_mem.interfaces.workspace_mcp",
-        "--workspace", "/srv/graphmem/replays/team-v1"
+        "--workspace", "/srv/hippocampus/replays/team-v1"
       ],
       "env": {
-        "PYTHONPATH": "/absolute/path/to/GraphMem/src"
+        "PYTHONPATH": "/absolute/path/to/Hippocampus/src"
       }
     }
   }
