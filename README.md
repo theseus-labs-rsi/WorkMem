@@ -1,7 +1,4 @@
-<h1 align="center">
-  <img src="docs/figures/hippocampus-icon.svg" alt="" width="44" height="44" align="middle">
-  &nbsp;Hippocampus
-</h1>
+<h1 align="center"><img src="docs/figures/hippocampus-wordmark.svg" alt="Hippocampus" width="265" height="48"></h1>
 
 <p align="center"><strong>Evolving Agents Require Long-Horizon Memory</strong></p>
 
