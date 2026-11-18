@@ -1,13 +1,19 @@
-<img src="docs/figures/hippocampus-icon.svg" alt="Hippocampus icon" align="left" width="100" height="100">
+<h1 align="center">
+  <img src="docs/figures/hippocampus-icon.svg" alt="" width="44" height="44">
+  &nbsp;Hippocampus
+</h1>
 
-<h1>Hippocampus</h1>
-<p><strong>Evolving Agents Require Long-Horizon Memory</strong></p>
+<p align="center"><strong>Evolving Agents Require Long-Horizon Memory</strong></p>
 
-<br clear="all">
+<p align="center">
+  <img src="https://img.shields.io/badge/Official%20Website-link%20pending-lightgrey" alt="Official Website link pending">
+  <img src="https://img.shields.io/badge/Hugging%20Face-link%20pending-lightgrey?logo=huggingface" alt="Hugging Face link pending">
+  <img src="https://img.shields.io/badge/Hierarchical%20Replay-5865F2" alt="Hierarchical Replay">
+  <img src="https://img.shields.io/badge/Evidence%20Retrieval-16867A" alt="Evidence Retrieval">
+  <img src="https://img.shields.io/badge/MCP-30363D" alt="MCP">
+</p>
 
-![Hugging Face project link pending](https://img.shields.io/badge/Hugging%20Face-link%20pending-lightgrey?logo=huggingface) ![Hierarchical Replay](https://img.shields.io/badge/Hierarchical%20Replay-5865F2) ![Evidence Retrieval](https://img.shields.io/badge/Evidence%20Retrieval-16867A) ![MCP](https://img.shields.io/badge/MCP-30363D)
-
-[简体中文](README.md) · **English**
+<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
 Hippocampus turns workspace records into searchable long-term memory. It summarizes individual records, organizes them through daily, weekly, and monthly Replay, and consolidates projects and memory. Agents can browse projects and time windows, search by keyword or vector, and follow references back to original evidence.
 
