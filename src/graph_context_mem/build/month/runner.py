@@ -458,7 +458,7 @@ def _validate_result(payload, nodes, memories, projects, *, require_project_summ
 def _redact(text, agent):
     # Do not evaluate lazy generation_config properties while handling an error.
     state = getattr(agent, '__dict__', {})
-    keys = [os.environ.get('ARK_API_KEY'), state.get('env', {}).get('ARK_API_KEY'),
+    keys = [os.environ.get('WORKMEM_API_KEY'), state.get('env', {}).get('WORKMEM_API_KEY'),
             getattr(state.get('generation_config'), 'api_key', None)]
     for key in keys:
         if key:

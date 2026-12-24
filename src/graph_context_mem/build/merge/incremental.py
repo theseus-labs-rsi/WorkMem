@@ -57,7 +57,7 @@ class DeltaPreparationBudget:
             self.system_prompt += output_instruction(construction_language)
         from graph_context_mem.providers.generation import DEFAULT_MAX_INPUT_CHARS
         self.generation_config = SimpleNamespace(max_input_chars=int(os.environ.get(
-            'ARK_GENERATION_MAX_INPUT_CHARS', str(DEFAULT_MAX_INPUT_CHARS))))
+            'WORKMEM_GENERATION_MAX_INPUT_CHARS', str(DEFAULT_MAX_INPUT_CHARS))))
 
     def prompt_input_limit(self, workspace):
         return prompt_content_limit(workspace, 'project-evolution-delta.json',

@@ -113,7 +113,7 @@ class Search:
             except Exception as error:
                 degraded = True
                 reason = str(error)
-                for key in (os.environ.get('ARK_API_KEY', ''),
+                for key in (os.environ.get('WORKMEM_API_KEY', ''),
                             getattr(getattr(self.service.embedding_provider, 'config', None), 'api_key', '')):
                     if key:
                         reason = reason.replace(key, '[REDACTED]')

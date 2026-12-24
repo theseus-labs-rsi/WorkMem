@@ -97,10 +97,10 @@ def explore_with_recovery(workspace, first, last, members, relations, agent, con
                         target = attempt / name
                         descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                         data = path.read_bytes()
-                        keys = {os.environ.get('ARK_API_KEY', '')}
+                        keys = {os.environ.get('WORKMEM_API_KEY', '')}
                         environment = getattr(agent, 'env', {})
                         if isinstance(environment, dict):
-                            keys.add(environment.get('ARK_API_KEY', ''))
+                            keys.add(environment.get('WORKMEM_API_KEY', ''))
                         for key in keys:
                             if isinstance(key, str) and key:
                                 for variant in (key, json.dumps(key)[1:-1],

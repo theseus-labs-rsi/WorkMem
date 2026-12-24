@@ -78,17 +78,17 @@ def _parse_generation_response(response):
 def generation_model(stage=None, *, env=None):
     """Resolve a stage's model without needing credentials or changing limits."""
     environment = os.environ if env is None else env
-    stages = ('node_summary', 'daily_replay', 'weekly_replay', 'monthly_replay', 'monthly_merge')
+    stages = ('node_summary', 'daily_replay', 'weekly_replay', 'monthly_replay', 'monthly_merge', 'query')
     if stage is not None and stage not in stages:
         raise ValueError('Unknown generation stage')
     if stage is not None:
-        name = 'ARK_' + stage.upper() + '_MODEL'
+        name = 'WORKMEM_' + stage.upper() + '_MODEL'
         if name in environment:
             model = environment[name].strip()
             if not model:
                 raise ValueError(name + ' must not be blank')
             return model
-    return required('ARK_GENERATION_MODEL', environment)
+    return required('WORKMEM_MODEL', environment)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,16 +113,16 @@ class GenerationConfig:
 
     @classmethod
     def from_env(cls, stage=None):
-        key = os.environ.get('ARK_API_KEY', '').strip()
+        key = os.environ.get('WORKMEM_API_KEY', '').strip()
         if not key:
-            raise ValueError('ARK_API_KEY is required for generation requests')
-        endpoint = 'ARK_OPENAI_BASE_URL' if stage in (None, 'node_summary') else 'ARK_ANTHROPIC_BASE_URL'
+            raise ValueError('WORKMEM_API_KEY is required for generation requests')
+        endpoint = 'WORKMEM_OPENAI_BASE_URL' if stage in (None, 'node_summary') else 'WORKMEM_ANTHROPIC_BASE_URL'
         return cls(required(endpoint).rstrip('/'), generation_model(stage), key,
-            requests_per_minute=int(os.environ.get('ARK_GENERATION_RPM','50000')),
-            tokens_per_minute=int(os.environ.get('ARK_GENERATION_TPM','10000000')),
-            max_concurrency=int(os.environ.get('ARK_GENERATION_CONCURRENCY','32')),
-            max_output_tokens=int(os.environ.get('ARK_GENERATION_MAX_OUTPUT_TOKENS','16384')),
-            max_input_chars=int(os.environ.get('ARK_GENERATION_MAX_INPUT_CHARS',str(DEFAULT_MAX_INPUT_CHARS))))
+            requests_per_minute=int(os.environ.get('WORKMEM_GENERATION_RPM','50000')),
+            tokens_per_minute=int(os.environ.get('WORKMEM_GENERATION_TPM','10000000')),
+            max_concurrency=int(os.environ.get('WORKMEM_GENERATION_CONCURRENCY','32')),
+            max_output_tokens=int(os.environ.get('WORKMEM_GENERATION_MAX_OUTPUT_TOKENS','16384')),
+            max_input_chars=int(os.environ.get('WORKMEM_GENERATION_MAX_INPUT_CHARS',str(DEFAULT_MAX_INPUT_CHARS))))
 
 class OpenAICompatibleTextGenerator:
     def __init__(self, config: GenerationConfig, *, client=None, sleep=time.sleep, limiter=None):

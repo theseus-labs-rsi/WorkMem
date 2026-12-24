@@ -64,7 +64,7 @@ def sync_vectors_after_stage(args,stage):
             config=VectorConfig(chunk_chars=getattr(args,'chunk_chars',3000),overlap_chars=getattr(args,'overlap_chars',0)))
     except Exception as error:
         reason=str(error);trace=traceback.format_exc()
-        for name in ('ARK_API_KEY','OPENAI_API_KEY','ANTHROPIC_API_KEY'):
+        for name in ('WORKMEM_API_KEY','OPENAI_API_KEY','ANTHROPIC_API_KEY'):
             key=os.environ.get(name)
             if key:reason=reason.replace(key,'[REDACTED]');trace=trace.replace(key,'[REDACTED]')
         path=checked_path(args.workspace)/'.pipeline/vectors'/('failure-'+uuid4().hex+'.json')

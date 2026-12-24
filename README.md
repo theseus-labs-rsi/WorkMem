@@ -48,17 +48,32 @@ bash workmem.sh --help
 
 **完整构建和问答** 使用仓库内的 [Agent 运行器](agent/run.mjs)。在仓库根目录用 Node.js 22 运行 `npm ci`。周、月回放和合并会运行辅助脚本，需要 Claude Agent SDK 的命令沙箱。Linux 请先安装 `bubblewrap` 和 `socat`，并确认系统允许沙箱运行。请在隔离的开发环境中处理可信工作区。
 
-| 环节 | 配置 |
+**一个模型完成构建和问答**。如果服务在同一基础地址支持 OpenAI Chat Completions 和 Anthropic Messages 两种协议，只需导出以下三个变量。
+
+```bash
+export WORKMEM_API_KEY="<your-api-key>"
+export WORKMEM_BASE_URL="https://provider.example"
+export WORKMEM_MODEL="<your-model-id>"
+```
+
+`WORKMEM_MODEL` 默认用于节点摘要、各级回放、月度合并和问答。若两种协议的地址不同，请将 `WORKMEM_BASE_URL` 换成 `WORKMEM_OPENAI_BASE_URL` 和 `WORKMEM_ANTHROPIC_BASE_URL`。节点摘要使用前者，Agent 使用后者。若同时配置，协议专用地址优先。
+
+只给月度合并换模型时，额外设置 `export WORKMEM_MONTHLY_MERGE_MODEL="<merge-model-id>"` 即可。其他阶段继续使用默认模型。
+
+| 可选覆盖 | 变量 |
 | --- | --- |
-| 节点摘要 | 设置 `ARK_API_KEY`、`ARK_OPENAI_BASE_URL` 和 `ARK_GENERATION_MODEL`。摘要可用 `ARK_NODE_SUMMARY_MODEL` 单独指定。 |
-| 日、周回放 | 可分别设置 `ARK_DAILY_REPLAY_MODEL`、`ARK_WEEKLY_REPLAY_MODEL`，否则沿用通用生成模型。日回放支持 `GRAPH_CONTEXT_DAILY_AGENT_PATH`。 |
-| 月回放与合并 | 分别用 `ARK_MONTHLY_REPLAY_MODEL` 和 `ARK_MONTHLY_MERGE_MODEL` 覆盖通用生成模型。 |
-| 内置问答 | 使用 `ARK_API_KEY`、`ARK_ANTHROPIC_BASE_URL`、`ARK_GENERATION_MODEL`，可通过 `--agent-path` 指定运行器。 |
-| 向量检索（可选） | 设置 `ARK_API_KEY`、`ARK_OPENAI_BASE_URL` 和 `ARK_EMBEDDING_MODEL`。当前适配器向 `embeddings/multimodal` 发送文本，读取 `data.embedding`。 |
+| 节点摘要 | `WORKMEM_NODE_SUMMARY_MODEL` |
+| 日、周回放 | `WORKMEM_DAILY_REPLAY_MODEL`、`WORKMEM_WEEKLY_REPLAY_MODEL` |
+| 月回放、月度合并 | `WORKMEM_MONTHLY_REPLAY_MODEL`、`WORKMEM_MONTHLY_MERGE_MODEL` |
+| 问答 | `WORKMEM_QUERY_MODEL` |
 
-在仓库外配置并导出环境变量，参见[变量模板](.env.example)。程序不会自动加载 `.env`。Agent 回放、合并和问答共用 `ARK_ANTHROPIC_BASE_URL`，如需替换内置运行器可设置 `GRAPH_CONTEXT_AGENT_PATH`，日回放可单独指定运行器。未指定阶段模型时使用 `ARK_GENERATION_MODEL`。可选变量不用时请保持未设置。LongMemEval 的数据目录由 `WORKMEM_BENCHMARK_ROOT` 或 `--benchmark-root` 指定，评测另需配置裁判模型、地址和凭据。
+仅在构建向量索引或启用向量检索时设置 `WORKMEM_EMBEDDING_MODEL`。适配器通过 OpenAI 兼容地址调用 `embeddings/multimodal`，读取 `data.embedding`。
 
-**独立调用**　复制 [任务模板](agent/graph-context-task.example.json) 到仓库外，填写目录、服务地址和模型，导出 `ARK_API_KEY` 后运行 `node agent/run.mjs "$TASK_FILE" -o "$REPORT_FILE"`。每次处理一个任务。模板所用的工作目录须事先创建，单独存放本次任务的文件。
+LongMemEval 使用 `WORKMEM_BENCHMARK_ROOT` 或 `--benchmark-root` 指定数据目录。裁判默认继承通用模型和 OpenAI 兼容配置。可用 `LONGMEMEVAL_JUDGE_MODEL` 指定裁判模型。指定单独的裁判地址后，需另设 `LONGMEMEVAL_JUDGE_API_KEY`。
+
+完整变量见[配置模板](.env.example)。请在仓库外导出变量，程序不会自动加载 `.env`。可用 `GRAPH_CONTEXT_AGENT_PATH` 替换内置运行器，日回放还支持 `GRAPH_CONTEXT_DAILY_AGENT_PATH`。
+
+**独立调用**　复制[任务模板](agent/graph-context-task.example.json) 到仓库外，填写工作目录和 MCP 路径。创建独立的任务目录后运行 `node agent/run.mjs "$TASK_FILE" -o "$REPORT_FILE"`。运行器默认沿用问答配置，每次处理一个任务。
 
 仅向获准处理源数据的端点发送内容。通过私有环境注入凭据，将输入、工作区和问答输出放在仓库外的独立目录。原始快照、运行日志、向量索引和交付物都可能含有敏感信息。
 

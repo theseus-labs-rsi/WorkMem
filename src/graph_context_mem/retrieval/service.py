@@ -82,8 +82,8 @@ def _body_sections(node, *, deduplicate=True):
 
 class ReplayWorkspaceService(VectorRetrievalMixin):
     def __init__(self, workspace, *, dataset=None, embedding_provider=None,vector_path=None,embedding_model=None,final_store=None):
-        self.full_read_max_chars = int(os.environ.get('ARK_GENERATION_MAX_INPUT_CHARS', '262144'))
-        _int(self.full_read_max_chars, 'ARK_GENERATION_MAX_INPUT_CHARS', maximum=1000000000)
+        self.full_read_max_chars = int(os.environ.get('WORKMEM_GENERATION_MAX_INPUT_CHARS', '262144'))
+        _int(self.full_read_max_chars, 'WORKMEM_GENERATION_MAX_INPUT_CHARS', maximum=1000000000)
         self.vector_path = Path(vector_path or os.environ.get('GRAPH_CONTEXT_VECTOR_INDEX') or Path(workspace)/'.pipeline/vectors/index.sqlite3')
         binding=self.vector_path.with_suffix('.binding.json')
         if binding.is_file():

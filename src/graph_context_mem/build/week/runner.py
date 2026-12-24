@@ -233,9 +233,9 @@ def _validate_result(payload, ids, *, require_project_summaries=False, nodes=())
 
 def _failure_receipt(workspace, error, agent):
     agent_env = getattr(agent, 'env', {})
-    keys = {os.environ.get('ARK_API_KEY', '')}
+    keys = {os.environ.get('WORKMEM_API_KEY', '')}
     if isinstance(agent_env, dict):
-        keys.add(agent_env.get('ARK_API_KEY', ''))
+        keys.add(agent_env.get('WORKMEM_API_KEY', ''))
 
     def redact(text):
         for key in sorted((key for key in keys if isinstance(key, str) and key), key=len, reverse=True):
@@ -298,11 +298,11 @@ class ClaudeCodeWeeklyAgent:
         self.env = dict(os.environ if env is None else {**os.environ, **env})
         self.agent_path = str(resolve_agent_path(agent_path, self.env))
         self.config = config or GenerationConfig(
-            required('ARK_ANTHROPIC_BASE_URL', self.env).rstrip('/'), generation_model('weekly_replay', env=self.env),
-            self.env.get('ARK_API_KEY', ''),
-            max_input_chars=int(self.env.get('ARK_GENERATION_MAX_INPUT_CHARS', '262144')))
+            required('WORKMEM_ANTHROPIC_BASE_URL', self.env).rstrip('/'), generation_model('weekly_replay', env=self.env),
+            self.env.get('WORKMEM_API_KEY', ''),
+            max_input_chars=int(self.env.get('WORKMEM_GENERATION_MAX_INPUT_CHARS', '262144')))
         if config is not None:
-            self.env['ARK_API_KEY'] = config.api_key
+            self.env['WORKMEM_API_KEY'] = config.api_key
         # The approved compatible endpoint cannot resolve native Anthropic aliases.
         for alias in ('OPUS', 'SONNET', 'HAIKU'):
             self.env[f'ANTHROPIC_DEFAULT_{alias}_MODEL'] = self.config.model
@@ -343,9 +343,9 @@ class ClaudeCodeWeeklyAgent:
         if not math.isfinite(timeout) or timeout <= 0:
             raise TimeoutError('Weekly generation deadline exhausted')
         workspace = Path(workspace).absolute()
-        key = self.env.get('ARK_API_KEY', '')
+        key = self.env.get('WORKMEM_API_KEY', '')
         if not key:
-            raise RuntimeError('ARK_API_KEY is required')
+            raise RuntimeError('WORKMEM_API_KEY is required')
         private = workspace / '.agent'
         private.mkdir(mode=0o700, exist_ok=True)
         if private.is_symlink():
@@ -359,7 +359,7 @@ class ClaudeCodeWeeklyAgent:
             'strictMcpConfig': True, 'settingSources': [], 'mcpServers': {},
             'systemPrompt': {'type': 'preset', 'preset': 'claude_code',
                              'append': self.system_prompt},
-            'customProvider': {'apiKeyEnv': 'ARK_API_KEY',
+            'customProvider': {'apiKeyEnv': 'WORKMEM_API_KEY',
                 'baseUrl': self.config.base_url,
                 'modelName': self.config.model}}]}
         if session is not None:

@@ -60,10 +60,15 @@ def evaluate(layout, run_id, *, judge_model=None, judge_base_url=None, env=None,
     refs=rows(layout.evaluation); predictions=rows(run/'predictions.jsonl')
     aligned=align(refs,predictions)
     prompt_fn,prompt_sha=load_prompt_function(layout.base/'MemoryAgentBench/llm_based_eval/longmem_qa_evaluate.py')
-    judge_model = judge_model or required('LONGMEMEVAL_JUDGE_MODEL', environment)
-    base = judge_base_url or required('LONGMEMEVAL_JUDGE_BASE_URL', environment)
-    key=environment.get('LONGMEMEVAL_JUDGE_API_KEY','')
-    cap=int(environment.get('ARK_GENERATION_MAX_INPUT_CHARS','262144'))
+    judge_model = (judge_model or environment.get('LONGMEMEVAL_JUDGE_MODEL', '').strip()
+                   or required('WORKMEM_MODEL', environment))
+    judge_endpoint = judge_base_url or environment.get('LONGMEMEVAL_JUDGE_BASE_URL', '').strip()
+    base = judge_endpoint or required('WORKMEM_OPENAI_BASE_URL', environment)
+    # Never send a shared credential to a separately configured judge.
+    key = environment.get('LONGMEMEVAL_JUDGE_API_KEY', '').strip()
+    if not key and not judge_endpoint:
+        key = environment.get('WORKMEM_API_KEY', '').strip()
+    cap=int(environment.get('WORKMEM_GENERATION_MAX_INPUT_CHARS','262144'))
     if cap<=0: raise ValueError('max_input_chars must be positive')
     judge=dict(model=judge_model,base_url=base,prompt_source_sha256=prompt_sha,max_input_chars=cap,
         temperature=0,max_tokens=10,variant='configured_judge')

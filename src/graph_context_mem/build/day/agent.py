@@ -213,7 +213,7 @@ class ClaudeCodeDailyReplayAgent:
         task = {'id': day, 'name': 'Daily Replay', 'prompt': prompt,
             'systemPrompt': {'type': 'preset', 'preset': 'claude_code', 'append': system},
             'cwd': str(workspace.resolve()), 'timeout': self.timeout_seconds,
-            'customProvider': {'apiKeyEnv': 'ARK_API_KEY', 'baseUrl': self.config.base_url,
+            'customProvider': {'apiKeyEnv': 'WORKMEM_API_KEY', 'baseUrl': self.config.base_url,
                                'modelName': self.config.model},
             'strictMcpConfig': True, 'settingSources': [], 'mcpServers': {}}
         config_path, report_path = workspace / 'task.json', workspace / 'report.json'
@@ -222,7 +222,7 @@ class ClaudeCodeDailyReplayAgent:
         # Precreate report privately before the shared runner opens it.
         _write(report_path, '')
         env = os.environ.copy()
-        env['ARK_API_KEY'] = self.config.api_key
+        env['WORKMEM_API_KEY'] = self.config.api_key
         for alias in ('OPUS', 'SONNET', 'HAIKU'):
             env[f'ANTHROPIC_DEFAULT_{alias}_MODEL'] = self.config.model
         deadline = time.monotonic() + self.timeout_seconds

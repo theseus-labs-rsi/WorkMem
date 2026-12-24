@@ -40,7 +40,7 @@ def _doctor(settings: GraphContextSettings) -> int:
         "index_exists": settings.index_path.is_file(),
         "embedding_base_url": settings.embedding.base_url,
         "embedding_model": settings.embedding.model,
-        "api_key_configured": bool(os.environ.get("ARK_API_KEY")),
+        "api_key_configured": bool(os.environ.get("WORKMEM_API_KEY")),
     }
     _, derived_index = GraphContextService.load_derived(settings, graph)
     payload['derived_status'] = 'ready' if derived_index is not None else 'not_built'

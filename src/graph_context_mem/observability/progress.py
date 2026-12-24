@@ -69,7 +69,7 @@ class BuildRun:
         self.run_id=ident;self.command_failed=False
         self.log_dir=checked_path(log_dir or self.workspace.parent/'.build-logs'/self.workspace.name/ident)
         self.lock=threading.RLock();self.stages=[];self.sequence=0
-        self.secrets={v for k,v in os.environ.items() if v and k in {'ARK_API_KEY','OPENAI_API_KEY','ANTHROPIC_API_KEY'}}
+        self.secrets={v for k,v in os.environ.items() if v and k in {'WORKMEM_API_KEY','OPENAI_API_KEY','ANTHROPIC_API_KEY'}}
         self.stop=threading.Event();self.interval=heartbeat_seconds;self.started=time.monotonic()
 
     def clean(self,value):

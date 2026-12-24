@@ -1,4 +1,4 @@
-"""Embedding providers and request throttling for the Ark OpenAI-compatible API."""
+"""Embedding providers and request throttling for a multimodal embeddings API."""
 
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ class EmbeddingProvider(Protocol):
 @dataclass(frozen=True, slots=True)
 class EmbeddingConfig:
     api_key: str = field(repr=False)
-    base_url: str = field(default_factory=lambda: required('ARK_OPENAI_BASE_URL').rstrip('/'))
-    model: str = field(default_factory=lambda: required('ARK_EMBEDDING_MODEL'))
+    base_url: str = field(default_factory=lambda: required('WORKMEM_OPENAI_BASE_URL').rstrip('/'))
+    model: str = field(default_factory=lambda: required('WORKMEM_EMBEDDING_MODEL'))
     timeout_seconds: float = 60.0
     max_retries: int = 3
     max_workers: int = 8
@@ -42,22 +42,22 @@ class EmbeddingConfig:
 
     @classmethod
     def from_env(cls) -> "EmbeddingConfig":
-        api_key = os.environ.get("ARK_API_KEY", "").strip()
+        api_key = os.environ.get("WORKMEM_API_KEY", "").strip()
         if not api_key:
-            raise ValueError("ARK_API_KEY is required for embedding requests")
+            raise ValueError("WORKMEM_API_KEY is required for embedding requests")
         return cls(
             api_key=api_key,
-            base_url=required("ARK_OPENAI_BASE_URL").rstrip("/"),
-            model=required("ARK_EMBEDDING_MODEL"),
-            max_workers=int(os.environ.get("ARK_EMBEDDING_WORKERS", "8")),
+            base_url=required("WORKMEM_OPENAI_BASE_URL").rstrip("/"),
+            model=required("WORKMEM_EMBEDDING_MODEL"),
+            max_workers=int(os.environ.get("WORKMEM_EMBEDDING_WORKERS", "8")),
             requests_per_minute=int(
-                os.environ.get("ARK_EMBEDDING_RPM", str(DEFAULT_EMBEDDING_RPM))
+                os.environ.get("WORKMEM_EMBEDDING_RPM", str(DEFAULT_EMBEDDING_RPM))
             ),
             tokens_per_minute=int(
-                os.environ.get("ARK_EMBEDDING_TPM", str(DEFAULT_EMBEDDING_TPM))
+                os.environ.get("WORKMEM_EMBEDDING_TPM", str(DEFAULT_EMBEDDING_TPM))
             ),
             max_input_chars=int(
-                os.environ.get("ARK_EMBEDDING_MAX_INPUT_CHARS", str(DEFAULT_EMBEDDING_MAX_INPUT_CHARS))
+                os.environ.get("WORKMEM_EMBEDDING_MAX_INPUT_CHARS", str(DEFAULT_EMBEDDING_MAX_INPUT_CHARS))
             ),
         )
 

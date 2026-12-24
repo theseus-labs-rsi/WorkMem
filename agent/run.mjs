@@ -47,10 +47,10 @@ function inside(root, file) {
 
 export function taskOptions(task, environment, abortController) {
   const cwd = fs.realpathSync(required(task.cwd, 'task directory'));
-  const provider = task.customProvider;
-  const key = required(environment[provider.apiKeyEnv || 'ARK_API_KEY'], 'provider credential');
-  const model = required(provider.modelName, 'model');
-  const base = new URL(required(provider.baseUrl, 'provider URL'));
+  const provider = task.customProvider ?? {};
+  const key = required(environment[provider.apiKeyEnv || 'WORKMEM_API_KEY'], 'provider credential');
+  const model = required(provider.modelName ?? environment.WORKMEM_QUERY_MODEL ?? environment.WORKMEM_MODEL, 'model');
+  const base = new URL(required(provider.baseUrl || environment.WORKMEM_ANTHROPIC_BASE_URL || environment.WORKMEM_BASE_URL, 'provider URL'));
   if (base.username || base.password || base.search || base.hash ||
       !(base.protocol === 'https:' || (base.protocol === 'http:' &&
         ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)))) throw new Error('Invalid provider URL');

@@ -145,7 +145,7 @@ class VectorStore:
             except Exception as error:
                 # Provider errors must never serialize text, credentials, or response bodies.
                 message=str(error)
-                for key in (os.environ.get('ARK_API_KEY',''),getattr(getattr(provider,'config',None),'api_key','')):
+                for key in (os.environ.get('WORKMEM_API_KEY',''),getattr(getattr(provider,'config',None),'api_key','')):
                     if key:message=message.replace(key,'[REDACTED]')
                 report.update(status='failed',errors=[dict(type=type(error).__name__, reason=message,
                     completed_vectors=report['embedded'])])

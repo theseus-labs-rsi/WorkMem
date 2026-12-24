@@ -45,11 +45,11 @@ def daily_ready(workspace, manifest):
 
 
 def task_key(workspace, core, credential_job=None):
-    key = os.environ.get('ARK_API_KEY', '')
+    key = os.environ.get('WORKMEM_API_KEY', '')
     if key or credential_job is None:
         return key
     # Explicitly scoped to the already-authorized daily job for THIS workspace.
-    # Read only its ARK_API_KEY; never copy or print other process environment data.
+    # Read only its WORKMEM_API_KEY; never copy or print other process environment data.
     receipt = read(credential_job)
     if Path(receipt['workspace']).resolve() != workspace:
         raise ValueError('Credential job belongs to a different workspace')
@@ -57,7 +57,7 @@ def task_key(workspace, core, credential_job=None):
     if (process / 'cwd').resolve(strict=True) != core:
         raise ValueError('Credential job does not run in the expected project')
     for item in (process / 'environ').read_bytes().split(b'\0'):
-        if item.startswith(b'ARK_API_KEY='):
+        if item.startswith(b'WORKMEM_API_KEY='):
             return item.split(b'=', 1)[1].decode('utf-8')
     return ''
 
@@ -131,12 +131,12 @@ def main(argv=None):
         return 0
     key = task_key(workspace, core, args.credential_job)
     if not key:
-        raise SystemExit('Configure ARK_API_KEY before launching weekly generation')
+        raise SystemExit('Configure WORKMEM_API_KEY before launching weekly generation')
     fd = os.open(workspace.parent / '.weekly-calendar-job.lock', os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         root = Path(tempfile.mkdtemp(prefix='weekly-full-job-', dir=workspace.parent))
-        environment = {**os.environ, 'ARK_API_KEY': key, 'PYTHONPATH': str(core / 'src'),
+        environment = {**os.environ, 'WORKMEM_API_KEY': key, 'PYTHONPATH': str(core / 'src'),
                        'PYTHONDONTWRITEBYTECODE': '1'}
         with (root / 'driver-private.log').open('xb') as stream:
             process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()),

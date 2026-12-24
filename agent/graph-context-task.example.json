@@ -6,11 +6,6 @@
       "name": "WorkMem example",
       "prompt": "Find the latest decision about the data export. Check the original evidence and cite the source.",
       "cwd": "/absolute/path/to/private-task-directory",
-      "customProvider": {
-        "apiKeyEnv": "ARK_API_KEY",
-        "baseUrl": "https://provider.example/compatible",
-        "modelName": "your-model-id"
-      },
       "mcpServers": {
         "replay-workspace": {
           "command": "/absolute/path/to/WorkMem/.venv/bin/python",

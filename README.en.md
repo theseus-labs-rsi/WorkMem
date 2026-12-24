@@ -48,17 +48,32 @@ Use Python 3.11+. We verified input preparation and MCP retrieval with Python 3.
 
 **Full builds and queries** use the [included Agent runner](agent/run.mjs). Run `npm ci` at the repository root with Node.js 22. Weekly and monthly Replay and consolidation run helper scripts in the Claude Agent SDK sandbox. On Linux install `bubblewrap` and `socat` and check that the host permits sandboxing. Use an isolated environment and trusted workspaces.
 
-| Stage | Configuration |
+**Use one model for construction and queries.** If your provider serves both OpenAI Chat Completions and Anthropic Messages at the same base URL, export these three settings.
+
+```bash
+export WORKMEM_API_KEY="<your-api-key>"
+export WORKMEM_BASE_URL="https://provider.example"
+export WORKMEM_MODEL="<your-model-id>"
+```
+
+`WORKMEM_MODEL` covers node summaries, all Replay levels, monthly consolidation and queries. For separate endpoints, replace `WORKMEM_BASE_URL` with `WORKMEM_OPENAI_BASE_URL` for node summaries and `WORKMEM_ANTHROPIC_BASE_URL` for agents. Protocol-specific URLs take precedence over the shared URL.
+
+To change only monthly consolidation, add `export WORKMEM_MONTHLY_MERGE_MODEL="<merge-model-id>"`. Other stages keep the default model.
+
+| Optional override | Variable |
 | --- | --- |
-| Node summaries | Set `ARK_API_KEY`, `ARK_OPENAI_BASE_URL`, and `ARK_GENERATION_MODEL`. Override the model with `ARK_NODE_SUMMARY_MODEL`. |
-| Daily and weekly Replay | `ARK_DAILY_REPLAY_MODEL` and `ARK_WEEKLY_REPLAY_MODEL` override the general generation model. Daily Replay accepts `GRAPH_CONTEXT_DAILY_AGENT_PATH`. |
-| Monthly Replay and consolidation | Override the general model with `ARK_MONTHLY_REPLAY_MODEL` and `ARK_MONTHLY_MERGE_MODEL` respectively. |
-| Built-in query | Set `ARK_API_KEY`, `ARK_ANTHROPIC_BASE_URL`, and `ARK_GENERATION_MODEL`. Optionally override the runner with `--agent-path`. |
-| Optional vector search | Set `ARK_API_KEY`, `ARK_OPENAI_BASE_URL`, and `ARK_EMBEDDING_MODEL`. The adapter sends text to `embeddings/multimodal` and expects `data.embedding`. |
+| Node summaries | `WORKMEM_NODE_SUMMARY_MODEL` |
+| Daily and weekly Replay | `WORKMEM_DAILY_REPLAY_MODEL`, `WORKMEM_WEEKLY_REPLAY_MODEL` |
+| Monthly Replay and consolidation | `WORKMEM_MONTHLY_REPLAY_MODEL`, `WORKMEM_MONTHLY_MERGE_MODEL` |
+| Queries | `WORKMEM_QUERY_MODEL` |
 
-Export deployment settings outside the repository using the [environment template](.env.example). Files are not auto-loaded. Replay agents, consolidation and queries share `ARK_ANTHROPIC_BASE_URL`. Set `GRAPH_CONTEXT_AGENT_PATH` only to override the bundled runner. Leave optional overrides unset to inherit `ARK_GENERATION_MODEL`. For LongMemEval, set `WORKMEM_BENCHMARK_ROOT` or pass `--benchmark-root` and configure the judge model, endpoint and credentials separately.
+Set `WORKMEM_EMBEDDING_MODEL` only for vector indexing or retrieval. The adapter uses the OpenAI-compatible base URL, posts to `embeddings/multimodal` and reads `data.embedding`.
 
-**Standalone invocation** Copy the [task template](agent/graph-context-task.example.json) outside this repository. Set the paths, endpoint and model, create a dedicated task directory and export `ARK_API_KEY`. Run `node agent/run.mjs "$TASK_FILE" -o "$REPORT_FILE"`. Each invocation handles one task.
+For LongMemEval, set `WORKMEM_BENCHMARK_ROOT` or pass `--benchmark-root`. The judge defaults to the shared model and OpenAI-compatible settings. Override its model with `LONGMEMEVAL_JUDGE_MODEL`. A separate judge URL requires `LONGMEMEVAL_JUDGE_API_KEY`.
+
+See the [configuration template](.env.example) for all options. Export variables outside the repository. The application does not load `.env` automatically. To replace the built-in runner, set `GRAPH_CONTEXT_AGENT_PATH`. Daily Replay also accepts `GRAPH_CONTEXT_DAILY_AGENT_PATH`.
+
+**Standalone invocation** Copy the [task template](agent/graph-context-task.example.json) outside the repository, fill in the working directory and MCP paths, create the task directory and run `node agent/run.mjs "$TASK_FILE" -o "$REPORT_FILE"`. The runner inherits the query settings and handles one task per invocation.
 
 Use only endpoints authorized to process your data. Inject credentials privately. Keep inputs, workspaces, and query outputs in separate directories outside the checkout. Snapshots, logs, indexes, and answers can contain sensitive information.
 

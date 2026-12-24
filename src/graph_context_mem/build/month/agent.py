@@ -102,9 +102,9 @@ class ClaudeCodeMonthlyAgent:
         timeout = self.timeout_seconds if remaining_timeout is None else min(self.timeout_seconds, remaining_timeout)
         if not math.isfinite(timeout) or timeout <= 0:
             raise TimeoutError('Monthly generation deadline exhausted')
-        key = self.env.get('ARK_API_KEY', '').strip()
+        key = self.env.get('WORKMEM_API_KEY', '').strip()
         if not key:
-            raise RuntimeError('ARK_API_KEY is required')
+            raise RuntimeError('WORKMEM_API_KEY is required')
         private = workspace / '.agent'
         private.mkdir(mode=0o700, exist_ok=True)
         if private.is_symlink():
@@ -115,8 +115,8 @@ class ClaudeCodeMonthlyAgent:
         config = dict(description=self.description, tasks=[dict(
             id=workspace.name, name=self.task_name, prompt=prompt, cwd=str(workspace),
             timeout=timeout, strictMcpConfig=True, settingSources=[], mcpServers={},
-            customProvider=dict(apiKeyEnv='ARK_API_KEY',
-                baseUrl=getattr(self.generation_config, 'base_url', None) or required('ARK_ANTHROPIC_BASE_URL'),
+            customProvider=dict(apiKeyEnv='WORKMEM_API_KEY',
+                baseUrl=getattr(self.generation_config, 'base_url', None) or required('WORKMEM_ANTHROPIC_BASE_URL', self.env),
                 modelName=self.generation_config.model))])
         if self.system_prompt:
             config['tasks'][0]['systemPrompt'] = dict(type='preset', preset='claude_code', append=self.system_prompt)

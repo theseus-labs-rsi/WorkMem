@@ -33,7 +33,7 @@ def main(argv=None, *, build_runner=None, query_runner=None):
               '  build: existing node → day → week → month → final pipeline\n'
               '  query: --workspace PATH --query TEXT (or --query-file PATH)\n'
               '  run:   build options plus --query TEXT; query only after a successful build\n'
-              'Use COMMAND --help for its arguments. Credentials: ARK_API_KEY in environment.')
+              'Use COMMAND --help for its arguments. Credentials: WORKMEM_API_KEY in environment.')
         return 0
     command=args.pop(0)
     if command not in {'build','query','run'}:

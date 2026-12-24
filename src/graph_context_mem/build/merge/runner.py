@@ -308,7 +308,7 @@ def main(argv=None):
             def generation_config(self):
                 from graph_context_mem.providers.generation import DEFAULT_MAX_INPUT_CHARS
                 return SimpleNamespace(max_input_chars=int(os.environ.get(
-                    'ARK_GENERATION_MAX_INPUT_CHARS', str(DEFAULT_MAX_INPUT_CHARS))))
+                    'WORKMEM_GENERATION_MAX_INPUT_CHARS', str(DEFAULT_MAX_INPUT_CHARS))))
         if args.merge_mode in ('incremental_pairs', 'incremental_single'):
             from graph_context_mem.build.merge.incremental import ClaudeCodeIncrementalProjectEvolutionAgent, DeltaPreparationBudget
             # Let the controller validate/wait before any provider setup when a

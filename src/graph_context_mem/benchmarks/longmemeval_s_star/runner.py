@@ -41,14 +41,14 @@ def _config(env, agent_path):
     return {'adapter':ADAPTER_VERSION, 'protocol':PROTOCOL, 'code_signature':code_signature(agent_path),
         'stage_models': {stage: generation_model(stage, env=env) for stage in
             ('node_summary', 'daily_replay', 'weekly_replay', 'monthly_replay', 'monthly_merge')},
-        'model':required('ARK_GENERATION_MODEL', env),
-        'openai_base_url':required('ARK_OPENAI_BASE_URL', env),
-        'anthropic_base_url':required('ARK_ANTHROPIC_BASE_URL', env),
-        'max_input_chars':int(env.get('ARK_GENERATION_MAX_INPUT_CHARS','262144')),
-        'max_output_tokens':int(env.get('ARK_GENERATION_MAX_OUTPUT_TOKENS','16384')),
-        'generation_rpm':int(env.get('ARK_GENERATION_RPM','50000')),
-        'generation_tpm':int(env.get('ARK_GENERATION_TPM','10000000')),
-        'generation_concurrency':int(env.get('ARK_GENERATION_CONCURRENCY','32')),
+        'model':generation_model('query', env=env),
+        'openai_base_url':required('WORKMEM_OPENAI_BASE_URL', env),
+        'anthropic_base_url':required('WORKMEM_ANTHROPIC_BASE_URL', env),
+        'max_input_chars':int(env.get('WORKMEM_GENERATION_MAX_INPUT_CHARS','262144')),
+        'max_output_tokens':int(env.get('WORKMEM_GENERATION_MAX_OUTPUT_TOKENS','16384')),
+        'generation_rpm':int(env.get('WORKMEM_GENERATION_RPM','50000')),
+        'generation_tpm':int(env.get('WORKMEM_GENERATION_TPM','10000000')),
+        'generation_concurrency':int(env.get('WORKMEM_GENERATION_CONCURRENCY','32')),
         'sdk_max_output_tokens_env':env.get('CLAUDE_CODE_MAX_OUTPUT_TOKENS'),
         'daily_agent_path':str(Path(env.get('GRAPH_CONTEXT_DAILY_AGENT_PATH') or agent_path).expanduser().resolve()),
         'daily_node':env.get('GRAPH_CONTEXT_DAILY_NODE','node'),
@@ -73,7 +73,7 @@ def _last_report(path):
 
 
 def _redact_log(path, env):
-    key = env.get('ARK_API_KEY','')
+    key = env.get('WORKMEM_API_KEY','')
     if key and path.exists():
         value = path.read_bytes()
         if key.encode() in value: write(path, value.replace(key.encode(), b'[REDACTED]'))
@@ -203,8 +203,11 @@ def predict(layout, run_id, *, group_id='group-001', pilot=False, query_workers=
                 group_id=group_id,question=task['question'],template=QUERY_TEMPLATE,
                 timeout_seconds=timeout_seconds,enable_embedding=enable_embedding)
             if enable_embedding:
-                identity['embedding_config']={name:environment.get(name) for name in
-                    ('ARK_OPENAI_BASE_URL','ARK_EMBEDDING_MODEL','ARK_EMBEDDING_MAX_INPUT_CHARS')}
+                identity['embedding_config'] = {
+                    'WORKMEM_OPENAI_BASE_URL': config['openai_base_url'],
+                    'WORKMEM_EMBEDDING_MODEL': environment.get('WORKMEM_EMBEDDING_MODEL'),
+                    'WORKMEM_EMBEDDING_MAX_INPUT_CHARS': environment.get('WORKMEM_EMBEDDING_MAX_INPUT_CHARS'),
+                }
             signature=sha(encode(identity))
             if path.exists():
                 previous=read(path)
@@ -234,7 +237,7 @@ def predict(layout, run_id, *, group_id='group-001', pilot=False, query_workers=
             except Exception as error:
                 result.update(status='failed',error_type=type(error).__name__,error=str(error))
                 write(attempt/'failure.txt',traceback.format_exc().encode()); _redact_log(attempt/'failure.txt',environment)
-            key=environment.get('ARK_API_KEY','')
+            key=environment.get('WORKMEM_API_KEY','')
             if key and isinstance(result.get('error'),str):result['error']=result['error'].replace(key,'[REDACTED]')
             write(attempt/'prediction.json',result); write(path,result)
             return result

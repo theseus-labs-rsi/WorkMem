@@ -196,7 +196,7 @@ class _DefaultAgent:
         self.timeout_seconds = timeout_seconds
         self.path = resolve_agent_path().resolve(strict=True)
         self.generation_config = SimpleNamespace(model=generation_model('monthly_replay'),
-            max_input_chars=int(os.environ.get('ARK_GENERATION_MAX_INPUT_CHARS', str(DEFAULT_MAX_INPUT_CHARS))))
+            max_input_chars=int(os.environ.get('WORKMEM_GENERATION_MAX_INPUT_CHARS', str(DEFAULT_MAX_INPUT_CHARS))))
         self.cache_signature = {'model': self.generation_config.model,
             'runner': str(self.path), 'runner_sha256': hashlib.sha256(self.path.read_bytes()).hexdigest(),
             'node_executable': 'node', 'max_input_chars': self.generation_config.max_input_chars}

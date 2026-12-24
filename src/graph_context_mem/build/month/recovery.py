@@ -110,10 +110,10 @@ def recover_monthly(workspace, prompt, nodes, memories, projects, agent, config,
             if candidate.is_file():
                 retained = attempt / 'raw-monthly-result.json'
                 data = candidate.read_bytes()
-                keys = {os.environ.get('ARK_API_KEY', '')}
+                keys = {os.environ.get('WORKMEM_API_KEY', '')}
                 environment = getattr(agent, 'env', {})
                 if isinstance(environment, dict):
-                    keys.add(environment.get('ARK_API_KEY', ''))
+                    keys.add(environment.get('WORKMEM_API_KEY', ''))
                 for key in keys:
                     if isinstance(key, str) and key:
                         for literal in (key, json.dumps(key)[1:-1], json.dumps(key, ensure_ascii=False)[1:-1]):
