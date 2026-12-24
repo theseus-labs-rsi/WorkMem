@@ -14,7 +14,7 @@
 
 ## Vision: Help agents understand what the work requires next
 
-![The same instruction leads to different tasks under different work histories](docs/figures/vision-example.png)
+![How work history changes the task and how WorkMem carries review feedback into the next task](docs/figures/vision-example.png)
 
 “Write a paper on our retrieval system, including its design and evaluation.” For an enterprise team, that may mean demonstrating latency and cost improvements from deployment while respecting disclosure constraints. For a research team, the same request may call for explaining failures on long documents and validating a new method with public benchmarks and ablations. Both teams need a paper. Their work histories determine its objectives, evaluation, and acceptance criteria.
 
@@ -24,7 +24,7 @@ We want agents to recover unstated requirements from evidence and revise their u
 
 ## What is Hippocampus?
 
-**Hippocampus is an agent memory framework for long-running work. It implements the paper’s Evolving Workspace Memory formulation.** A request such as “update the project plan” depends on earlier decisions, later changes to scope, and work that has already been completed. Hippocampus helps agents recover these unstated requirements from the work history and determine which ones still apply.
+**Hippocampus is an agent memory framework for long-running work.** The paper calls this system **WorkMem** and describes how it implements Evolving Workspace Memory. A request such as “update the project plan” depends on earlier decisions, later changes to scope, and work that has already been completed. Hippocampus helps agents recover these unstated requirements from the work history and determine which ones still apply.
 
 The framework distinguishes **Context** from **Memory**. Context organizes documents, messages, meetings, and agent traces while preserving their original content, timestamps, and relationships. Memory distills that evidence into a revisable understanding of the current goals, decisions, and constraints, as well as methods and experience that may carry forward. Agents can trace memory back to the original records to verify its basis and scope.
 
@@ -44,7 +44,7 @@ The paper figure shows 28-day windows with a 21-day stride and overlapping conso
 ## 1. Installation and configuration
 
 ```bash
-git clone --branch feat/four-tool-retrieval git@github.com:RaymondTang2003/GraphMem.git Hippocampus
+git clone git@github.com:RaymondTang2003/GraphMem.git Hippocampus
 cd Hippocampus
 python3.11 -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]'

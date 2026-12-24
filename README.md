@@ -14,7 +14,7 @@
 
 ## Vision：让 Agent 理解工作如何继续
 
-![同一条指令在两种工作历史下对应不同的任务](docs/figures/vision-example.png)
+![同一指令在研究和企业场景下的不同要求，以及 WorkMem 如何将审核反馈带入下一次任务](docs/figures/vision-example.png)
 
 “为我们的检索系统写一篇论文，介绍设计和评估。”在企业团队，这可能意味着用部署数据说明延迟和成本收益，同时遵守披露限制。在研究团队，同一句话可能要求解释长文档检索为什么失败，并用公开基准和消融实验验证新方法。两边都交付论文，但工作历史决定了各自的目标、实验和验收标准。
 
@@ -24,7 +24,7 @@
 
 ## 什么是 Hippocampus
 
-**Hippocampus 是面向长期工作任务的 Agent 记忆框架，实现了论文提出的 Evolving Workspace Memory（演化式工作空间记忆）。** 当用户说“更新项目计划”时，真正的任务还取决于之前定下的方向、后来收紧的范围，以及哪些工作已经完成。Hippocampus 帮助 Agent 从历史记录中恢复这些未写在当前指令里的要求，并判断它们对当前任务是否仍然适用。
+**Hippocampus 是面向长期工作任务的 Agent 记忆框架。** 论文中称该系统为 **WorkMem**，用于实现 Evolving Workspace Memory（演化式工作空间记忆）。 当用户说“更新项目计划”时，真正的任务还取决于之前定下的方向、后来收紧的范围，以及哪些工作已经完成。Hippocampus 帮助 Agent 从历史记录中恢复这些未写在当前指令里的要求，并判断它们对当前任务是否仍然适用。
 
 框架区分 **Context** 和 **Memory**。Context 组织文档、消息、会议和 Agent 执行轨迹，保留原文、时间及记录之间的联系。Memory 将这些证据整理成可修订的理解，例如项目目前的目标、仍适用的决策与约束，以及后续工作可以复用的方法和经验。Agent 可以沿着 Memory 的引用回到原始证据，核实依据和适用范围。
 
@@ -44,7 +44,7 @@ Replay 图采用论文中的 28 天窗口、21 天步长和重叠批次合并。
 ## 1. 安装与配置
 
 ```bash
-git clone --branch feat/four-tool-retrieval git@github.com:RaymondTang2003/GraphMem.git Hippocampus
+git clone git@github.com:RaymondTang2003/GraphMem.git Hippocampus
 cd Hippocampus
 python3.11 -m venv .venv                 # Python 3.11 或更高
 .venv/bin/python -m pip install -e '.[dev]'
