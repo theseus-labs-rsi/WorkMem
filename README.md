@@ -69,8 +69,6 @@ To change only monthly consolidation, add `export WORKMEM_MONTHLY_MERGE_MODEL="<
 
 Set `WORKMEM_EMBEDDING_MODEL` only for vector indexing or retrieval. The adapter uses the OpenAI-compatible base URL, posts to `embeddings/multimodal` and reads `data.embedding`.
 
-For LongMemEval, set `WORKMEM_BENCHMARK_ROOT` or pass `--benchmark-root`. The judge defaults to the shared model and OpenAI-compatible settings. Override its model with `LONGMEMEVAL_JUDGE_MODEL`. A separate judge URL requires `LONGMEMEVAL_JUDGE_API_KEY`.
-
 See the [configuration template](.env.example) for all options. Export variables outside the repository. The application does not load `.env` automatically. To replace the built-in runner, set `GRAPH_CONTEXT_AGENT_PATH`. Daily Replay also accepts `GRAPH_CONTEXT_DAILY_AGENT_PATH`.
 
 **Standalone invocation** Copy the [task template](agent/graph-context-task.example.json) outside the repository, fill in the working directory and MCP paths, create the task directory and run `node agent/run.mjs "$TASK_FILE" -o "$REPORT_FILE"`. The runner inherits the query settings and handles one task per invocation.

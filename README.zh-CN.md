@@ -69,8 +69,6 @@ export WORKMEM_MODEL="<your-model-id>"
 
 仅在构建向量索引或启用向量检索时设置 `WORKMEM_EMBEDDING_MODEL`。适配器通过 OpenAI 兼容地址调用 `embeddings/multimodal`，读取 `data.embedding`。
 
-LongMemEval 使用 `WORKMEM_BENCHMARK_ROOT` 或 `--benchmark-root` 指定数据目录。裁判默认继承通用模型和 OpenAI 兼容配置。可用 `LONGMEMEVAL_JUDGE_MODEL` 指定裁判模型。指定单独的裁判地址后，需另设 `LONGMEMEVAL_JUDGE_API_KEY`。
-
 完整变量见[配置模板](.env.example)。请在仓库外导出变量，程序不会自动加载 `.env`。可用 `GRAPH_CONTEXT_AGENT_PATH` 替换内置运行器，日回放还支持 `GRAPH_CONTEXT_DAILY_AGENT_PATH`。
 
 **独立调用**　复制[任务模板](agent/graph-context-task.example.json) 到仓库外，填写工作目录和 MCP 路径。创建独立的任务目录后运行 `node agent/run.mjs "$TASK_FILE" -o "$REPORT_FILE"`。运行器默认沿用问答配置，每次处理一个任务。

@@ -71,3 +71,9 @@ WORK_NOTES.md
 
 # Local experiment launchers stay outside published releases.
 /scripts/
+
+# Retired experiments and maintenance utilities are kept outside the release.
+/src/graph_context_mem/benchmarks/
+/src/graph_context_mem/maintenance/
+/src/graph_context_mem/agent/prompt.py
+/src/graph_context_mem/agent/prompt_zh.py

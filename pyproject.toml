@@ -18,7 +18,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=9,<10"]
-benchmark = ["pyarrow>=21,<27"]
 
 [project.scripts]
 workmem = "graph_context_mem.interfaces.graphmem_entry:main"

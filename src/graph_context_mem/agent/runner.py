@@ -20,7 +20,6 @@ import traceback
 from graph_context_mem.providers.generation import GenerationConfig, check_input_chars, generation_model
 from graph_context_mem.agent.native_trace import save_native_trace_index
 from graph_context_mem.retrieval.service import ReplayWorkspaceService
-from graph_context_mem.agent.prompt import AGENT_INSTRUCTIONS, get_agent_instructions
 from graph_context_mem.agent.context_tools_prompt import get_four_tool_instructions
 from graph_context_mem.common.paths import PROJECT_ROOT
 
