@@ -68,3 +68,6 @@ answer.md
 WORK_NOTES.md
 *.zip
 *.tar.gz
+
+# Local experiment launchers stay outside published releases.
+/scripts/
