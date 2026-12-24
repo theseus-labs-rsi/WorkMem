@@ -1,6 +1,7 @@
 """Source-bound calendar adapter for the existing immutable monthly engine."""
 from __future__ import annotations
 
+from graph_context_mem.common.runtime import resolve_agent_path
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 import hashlib
@@ -193,7 +194,7 @@ class _DefaultAgent:
         self.construction_language = validate_language(construction_language)
         from graph_context_mem.providers.generation import DEFAULT_MAX_INPUT_CHARS, generation_model
         self.timeout_seconds = timeout_seconds
-        self.path = Path('/example/baseline/ClaudeCode.js').resolve(strict=True)
+        self.path = resolve_agent_path().resolve(strict=True)
         self.generation_config = SimpleNamespace(model=generation_model('monthly_replay'),
             max_input_chars=int(os.environ.get('ARK_GENERATION_MAX_INPUT_CHARS', str(DEFAULT_MAX_INPUT_CHARS))))
         self.cache_signature = {'model': self.generation_config.model,
@@ -211,9 +212,9 @@ class _DefaultAgent:
         from dataclasses import replace
         from graph_context_mem.providers.generation import GenerationConfig
         from graph_context_mem.build.month.agent import ClaudeCodeMonthlyAgent
-        config = replace(GenerationConfig.from_env(), model=self.generation_config.model,
+        config = replace(GenerationConfig.from_env('monthly_replay'), model=self.generation_config.model,
                          max_input_chars=self.generation_config.max_input_chars)
-        return ClaudeCodeMonthlyAgent(timeout_seconds=self.timeout_seconds, generation_config=config,
+        return ClaudeCodeMonthlyAgent(agent_path=self.path, timeout_seconds=self.timeout_seconds, generation_config=config,
                                       construction_language=self.construction_language)
 
     def run(self, workspace, prompt):

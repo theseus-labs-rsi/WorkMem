@@ -612,7 +612,7 @@ def main(argv=None):
     parser.add_argument('--step-days', type=int, default=14)
     parser.add_argument('--workers', type=int, default=2)
     parser.add_argument('--construction-language', choices=('zh', 'en'), default='zh')
-    parser.add_argument('--agent-path', default='/example/baseline/ClaudeCode.js')
+    parser.add_argument('--agent-path', default=None)
     parser.add_argument('--timeout-seconds', type=int, default=1800)
     parser.add_argument('--max-corrections', type=int, default=5)
     parser.add_argument('--max-regenerations', type=int, default=3)

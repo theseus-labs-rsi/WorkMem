@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from graph_context_mem.common.runtime import required
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import os
 import threading
@@ -14,8 +15,6 @@ from typing import Callable, Protocol, Sequence
 import httpx
 
 
-DEFAULT_EMBEDDING_BASE_URL = "https://provider.invalid/api/v3"
-DEFAULT_EMBEDDING_MODEL = "example-model"
 DEFAULT_EMBEDDING_RPM = 15_000
 DEFAULT_EMBEDDING_TPM = 800_000
 DEFAULT_EMBEDDING_MAX_INPUT_CHARS = 256 * 1024
@@ -27,9 +26,9 @@ class EmbeddingProvider(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class EmbeddingConfig:
-    api_key: str
-    base_url: str = DEFAULT_EMBEDDING_BASE_URL
-    model: str = DEFAULT_EMBEDDING_MODEL
+    api_key: str = field(repr=False)
+    base_url: str = field(default_factory=lambda: required('ARK_OPENAI_BASE_URL').rstrip('/'))
+    model: str = field(default_factory=lambda: required('ARK_EMBEDDING_MODEL'))
     timeout_seconds: float = 60.0
     max_retries: int = 3
     max_workers: int = 8
@@ -48,8 +47,8 @@ class EmbeddingConfig:
             raise ValueError("ARK_API_KEY is required for embedding requests")
         return cls(
             api_key=api_key,
-            base_url=os.environ.get("ARK_OPENAI_BASE_URL", DEFAULT_EMBEDDING_BASE_URL).rstrip("/"),
-            model=os.environ.get("ARK_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+            base_url=required("ARK_OPENAI_BASE_URL").rstrip("/"),
+            model=required("ARK_EMBEDDING_MODEL"),
             max_workers=int(os.environ.get("ARK_EMBEDDING_WORKERS", "8")),
             requests_per_minute=int(
                 os.environ.get("ARK_EMBEDDING_RPM", str(DEFAULT_EMBEDDING_RPM))

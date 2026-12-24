@@ -29,3 +29,7 @@ ops/
 
 # Per-machine MCP configuration. See .mcp.example.json.
 /.mcp.json
+
+# Local data source catalogs
+/data-sources.json
+/data-sources.local*.json

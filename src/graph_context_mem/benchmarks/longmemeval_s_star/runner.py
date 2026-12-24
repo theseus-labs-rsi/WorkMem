@@ -1,4 +1,5 @@
 """Resumable orchestration of existing construction and readonly Agent APIs."""
+from graph_context_mem.common.runtime import required, resolve_agent_path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import os
@@ -14,7 +15,6 @@ from . import ADAPTER_VERSION, PROTOCOL
 from graph_context_mem.benchmarks.longmemeval_s_star.artifacts import encode, file_sha, lock, read, rows, safe, sha, verify_prepared, write
 
 CORE = Path(__file__).resolve().parents[4]
-DEFAULT_AGENT = '/example/baseline/ClaudeCode.js'
 QUERY_TEMPLATE = ('The history chats are between you and a user. Based on the relevant chat history, '
     'answer the question as concisely as you can, using a single phrase if possible.\n\n {question} \n\n Answer:')
 
@@ -36,18 +36,21 @@ from .snapshot import snapshot_signature
 
 
 def _config(env, agent_path):
+    from graph_context_mem.providers.generation import generation_model
     env = os.environ if env is None else env
     return {'adapter':ADAPTER_VERSION, 'protocol':PROTOCOL, 'code_signature':code_signature(agent_path),
-        'model':env.get('ARK_GENERATION_MODEL','example-model'),
-        'openai_base_url':env.get('ARK_OPENAI_BASE_URL','https://provider.invalid/api/v3'),
-        'anthropic_base_url':env.get('ARK_ANTHROPIC_BASE_URL','https://provider.invalid/api/compatible'),
+        'stage_models': {stage: generation_model(stage, env=env) for stage in
+            ('node_summary', 'daily_replay', 'weekly_replay', 'monthly_replay', 'monthly_merge')},
+        'model':required('ARK_GENERATION_MODEL', env),
+        'openai_base_url':required('ARK_OPENAI_BASE_URL', env),
+        'anthropic_base_url':required('ARK_ANTHROPIC_BASE_URL', env),
         'max_input_chars':int(env.get('ARK_GENERATION_MAX_INPUT_CHARS','262144')),
         'max_output_tokens':int(env.get('ARK_GENERATION_MAX_OUTPUT_TOKENS','16384')),
         'generation_rpm':int(env.get('ARK_GENERATION_RPM','50000')),
         'generation_tpm':int(env.get('ARK_GENERATION_TPM','10000000')),
         'generation_concurrency':int(env.get('ARK_GENERATION_CONCURRENCY','32')),
         'sdk_max_output_tokens_env':env.get('CLAUDE_CODE_MAX_OUTPUT_TOKENS'),
-        'daily_agent_path':str(Path(env.get('GRAPH_CONTEXT_DAILY_AGENT_PATH',DEFAULT_AGENT)).expanduser().resolve()),
+        'daily_agent_path':str(Path(env.get('GRAPH_CONTEXT_DAILY_AGENT_PATH') or agent_path).expanduser().resolve()),
         'daily_node':env.get('GRAPH_CONTEXT_DAILY_NODE','node'),
         'daily_timeout_seconds':float(env.get('GRAPH_CONTEXT_DAILY_TIMEOUT_SECONDS','1800')),
         'daily_max_retries':int(env.get('GRAPH_CONTEXT_DAILY_MAX_RETRIES','3'))}
@@ -78,13 +81,15 @@ def _redact_log(path, env):
 
 def build_group(layout, run_id, group_id, *, workers=24, replay_workers=24,
         weekly_workers=8, monthly_workers=2, timeout_seconds=1800,
-        agent_path=DEFAULT_AGENT, env=None, process=None, construction_language='zh'):
+        agent_path=None, env=None, process=None, construction_language='zh'):
     from graph_context_mem.build.language import validate_language
     validate_language(construction_language)
     if construction_language == 'en' and not layout.index_version:
         raise ValueError('English construction requires an explicit new --index-version')
     manifest = verify_prepared(layout); group = _group(manifest, group_id)
     environment = dict(os.environ if env is None else env)
+    agent_path = resolve_agent_path(agent_path, environment)
+    environment['GRAPH_CONTEXT_AGENT_PATH'] = str(agent_path)
     config = _config(environment, agent_path)
     source = layout.group(group_id); workspace = layout.workspace(group_id)
     settings = dict(workers=workers, replay_workers=replay_workers, weekly_workers=weekly_workers,
@@ -95,10 +100,8 @@ def build_group(layout, run_id, group_id, *, workers=24, replay_workers=24,
     signature = sha(encode(identity)); run = run_path(layout, run_id)
     receipt_path = workspace/'.benchmark-build.json'
     control = workspace.parent/'.build-control'/group_id
-    if process is None and Path(agent_path).resolve() != Path(DEFAULT_AGENT).resolve():
-        raise ValueError('construction uses the existing default ClaudeCode.js; custom agent_path unsupported')
-    if process is None and config['daily_agent_path'] != str(Path(DEFAULT_AGENT).resolve()):
-        raise ValueError('custom daily construction configuration unsupported; use the shared ClaudeCode.js')
+    if process is None and config['daily_agent_path'] != str(Path(agent_path).resolve()):
+        raise ValueError('Use the shared agent for all benchmark stages')
     # A stable lock/binding outside the evidence workspace covers ALL run IDs.
     # Never re-attest old enriched nodes under a changed model/configuration.
     with lock(control), lock(run/'builds'/group_id):
@@ -175,9 +178,12 @@ def select_questions(tasks, *, pilot=False):
 
 
 def predict(layout, run_id, *, group_id='group-001', pilot=False, query_workers=1,
-        timeout_seconds=1800, enable_embedding=False, agent_path=DEFAULT_AGENT, env=None, query_runner=None):
+        timeout_seconds=1800, enable_embedding=False, agent_path=None, env=None, query_runner=None):
     manifest = verify_prepared(layout); _group(manifest,group_id)
-    environment = dict(os.environ if env is None else env); config = _config(environment,agent_path)
+    environment = dict(os.environ if env is None else env)
+    agent_path = resolve_agent_path(agent_path, environment)
+    environment['GRAPH_CONTEXT_AGENT_PATH'] = str(agent_path)
+    config = _config(environment, agent_path)
     build = verify_build(layout,group_id,config)
     tasks = [r for r in rows(layout.evaluation) if r['group_id'] == group_id]
     selected = select_questions(tasks,pilot=pilot)

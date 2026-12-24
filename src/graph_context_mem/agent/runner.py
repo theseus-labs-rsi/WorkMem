@@ -1,6 +1,7 @@
 """ClaudeCode consumption of a readonly Replay snapshot with private run receipts."""
 from __future__ import annotations
 
+from graph_context_mem.common.runtime import required, resolve_agent_path
 from datetime import datetime, timezone
 import json
 import hashlib
@@ -23,7 +24,6 @@ from graph_context_mem.agent.prompt import AGENT_INSTRUCTIONS, get_agent_instruc
 from graph_context_mem.agent.context_tools_prompt import get_four_tool_instructions
 from graph_context_mem.common.paths import PROJECT_ROOT
 
-DEFAULT_AGENT_PATH='/example/baseline/ClaudeCode.js'
 AGENT_INSTRUCTIONS = get_four_tool_instructions('en')
 USAGE_FIELDS=('input_tokens','output_tokens','cache_creation_input_tokens','cache_read_input_tokens')
 
@@ -170,7 +170,7 @@ def _execute_attempt(run,task,attempt,environment,key,remaining,runner):
 
 
 def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_seconds=1800,
-                        agent_path=DEFAULT_AGENT_PATH,enable_embedding=False,min_original_nodes=1,env=None,process_runner=None,
+                        agent_path=None,enable_embedding=False,min_original_nodes=1,env=None,process_runner=None,
                         tool_policy='replay_workspace',enforce_evidence_protocol=False,prompt_language='en',as_of=None,task_context=None):
     started=time.monotonic()
     if type(enforce_evidence_protocol) is not bool:raise ValueError('enforce_evidence_protocol must be boolean')
@@ -193,8 +193,8 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
     if type(timeout_seconds) is not int or timeout_seconds!=-1 and timeout_seconds<=0:raise ValueError('Invalid timeout')
     if type(enable_embedding) is not bool:raise ValueError('enable_embedding must be boolean')
     if type(min_original_nodes) is not int or not 1<=min_original_nodes<=50:raise ValueError('min_original_nodes must be in [1,50]; original reads cannot be disabled')
-    model=environment.get('ARK_GENERATION_MODEL','example-model')
-    compatible=environment.get('ARK_ANTHROPIC_BASE_URL','https://provider.invalid/api/compatible')
+    model=required('ARK_GENERATION_MODEL', environment)
+    compatible=required('ARK_ANTHROPIC_BASE_URL', environment)
     config=GenerationConfig(compatible,model,key,max_input_chars=int(environment.get('ARK_GENERATION_MAX_INPUT_CHARS','262144')))
     mandatory_query=query
     if as_of is not None:
@@ -202,7 +202,7 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
         if date.fromisoformat(as_of).isoformat()!=as_of:raise ValueError('as_of must be YYYY-MM-DD')
         mandatory_query+='\n\nTask visibility cutoff (as_of): '+as_of
     check_input_chars(system_instructions,mandatory_query,config.max_input_chars)
-    agent=Path(agent_path).expanduser().resolve(strict=True)
+    agent=resolve_agent_path(agent_path, environment).resolve(strict=True)
     source=Path(workspace).expanduser().resolve(strict=True)
     state=Path(environment.get('XDG_STATE_HOME') or os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
     output=Path(output_root or state/'graph-context-mem/agent-runs').expanduser().resolve()
@@ -216,8 +216,8 @@ def run_workspace_query(workspace,query,*,dataset=None,output_root=None,timeout_
     if enable_embedding:
         from graph_context_mem.providers.embeddings import EmbeddingConfig, OpenAICompatibleEmbeddingProvider
         provider = OpenAICompatibleEmbeddingProvider(EmbeddingConfig(
-            api_key=key, base_url=environment.get('ARK_OPENAI_BASE_URL', 'https://provider.invalid/api/v3'),
-            model=environment.get('ARK_EMBEDDING_MODEL', 'example-model'),
+            api_key=key, base_url=required('ARK_OPENAI_BASE_URL', environment),
+            model=required('ARK_EMBEDDING_MODEL', environment),
             max_input_chars=int(environment.get('ARK_EMBEDDING_MAX_INPUT_CHARS', '262144'))))
     service=ReplayWorkspaceService(source,dataset=dataset,embedding_provider=provider,
         vector_path=environment.get('GRAPH_CONTEXT_VECTOR_INDEX'),final_store=environment.get('GRAPH_CONTEXT_FINAL_STORE'))

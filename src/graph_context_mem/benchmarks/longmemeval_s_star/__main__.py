@@ -1,4 +1,5 @@
 """python -m graph_context_mem.benchmarks.longmemeval_s_star --help"""
+from graph_context_mem.common.runtime import required
 import argparse
 import json
 import sys
@@ -9,7 +10,7 @@ from graph_context_mem.benchmarks.longmemeval_s_star.artifacts import Layout, ve
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description='Versioned LongMemEval S-star adapter (full-history protocol)')
-    parser.add_argument('--benchmark-root',default='/example/benchmark')
+    parser.add_argument('--benchmark-root',default=None)
     parser.add_argument('--revision',default=HF_REVISION)
     parser.add_argument('--index-version',help='Explicit new construction variant; existing indexes are never relabelled')
     commands=parser.add_subparsers(dest='command',required=True)
@@ -28,16 +29,16 @@ def main(argv=None):
             sub.add_argument('--weekly-workers',type=int,default=8)
             sub.add_argument('--monthly-workers',type=int,default=2)
         if name=='predict':
-            sub.add_argument('--agent-path',default='/example/baseline/ClaudeCode.js')
+            sub.add_argument('--agent-path',default=None)
             sub.add_argument('--pilot',action='store_true')
             sub.add_argument('--query-workers',type=int,default=1)
             sub.add_argument('--enable-embedding',action='store_true')
         if name=='evaluate':
-            sub.add_argument('--judge-model',default='example-model')
+            sub.add_argument('--judge-model',default=None)
             sub.add_argument('--judge-base-url')
     args=parser.parse_args(argv)
     try:
-        layout=Layout(args.benchmark_root,args.revision,args.index_version)
+        layout=Layout(args.benchmark_root or required('WORKMEM_BENCHMARK_ROOT'),args.revision,args.index_version)
         if args.command=='prepare':
             from graph_context_mem.benchmarks.longmemeval_s_star.converter import prepare
             result=prepare(layout)

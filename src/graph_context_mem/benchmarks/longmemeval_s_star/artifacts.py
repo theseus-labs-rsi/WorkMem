@@ -79,7 +79,7 @@ class Layout:
     def __post_init__(self):
         configured = Path(self.base).expanduser().absolute()
         if '..' in configured.parts:raise ValueError('path traversal rejected')
-        # Trust the explicitly configured root, resolve mount/home aliases once.
+        # Trust the explicitly configured root, resolve mount aliases once.
         # All artifact descendants are still checked for symlinks on every IO.
         object.__setattr__(self, 'base', safe(configured.resolve()))
         if not re.fullmatch(r'[a-f0-9]{40}', self.revision):

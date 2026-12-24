@@ -1,4 +1,5 @@
 """Existing ClaudeCode.js tasks boundary; no embedded credentials or SDK stubs."""
+from graph_context_mem.common.runtime import required, resolve_agent_path
 import os
 import math
 import re
@@ -37,7 +38,7 @@ class ClaudeCodeMonthlyAgent:
     result_filename = 'monthly-result.json'
     system_prompt = ''
 
-    def __init__(self, agent_path='/example/baseline/ClaudeCode.js',
+    def __init__(self, agent_path=None,
                  node_executable='node', timeout_seconds=1800, generation_config=None, *, construction_language='zh'):
         from graph_context_mem.build.language import validate_language, select_prompt, output_instruction
         self.construction_language = validate_language(construction_language)
@@ -55,7 +56,7 @@ class ClaudeCodeMonthlyAgent:
             from graph_context_mem.providers.generation import GenerationConfig
             generation_config = GenerationConfig.from_env(self.generation_stage)
         self.generation_config = generation_config
-        self.agent_path = str(agent_path)
+        self.agent_path = str(resolve_agent_path(agent_path))
         self.node_executable = str(node_executable)
         self.timeout_seconds = timeout_seconds
         self.env = dict(os.environ)
@@ -115,7 +116,7 @@ class ClaudeCodeMonthlyAgent:
             id=workspace.name, name=self.task_name, prompt=prompt, cwd=str(workspace),
             timeout=timeout, strictMcpConfig=True, settingSources=[], mcpServers={},
             customProvider=dict(apiKeyEnv='ARK_API_KEY',
-                baseUrl='https://provider.invalid/api/compatible',
+                baseUrl=getattr(self.generation_config, 'base_url', None) or required('ARK_ANTHROPIC_BASE_URL'),
                 modelName=self.generation_config.model))])
         if self.system_prompt:
             config['tasks'][0]['systemPrompt'] = dict(type='preset', preset='claude_code', append=self.system_prompt)

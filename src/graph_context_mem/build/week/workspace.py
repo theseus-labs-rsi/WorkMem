@@ -31,7 +31,7 @@ def _signature(agent):
     if signature is not None:
         return signature
     if isinstance(agent, ClaudeCodeWeeklyAgent):
-        # External installed runner is read-only and may live behind /home aliases;
+        # External installed runner is read-only and may live behind symlinks;
         # unlike workspace outputs, resolving its canonical path is intentional.
         path = Path(agent.agent_path).resolve(strict=True)
         return {'model': agent.config.model, 'runner': str(path),

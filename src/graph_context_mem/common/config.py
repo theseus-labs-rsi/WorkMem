@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from graph_context_mem.providers.embeddings import EmbeddingConfig
-from graph_context_mem.common.loader import DEFAULT_SECONDARY_ROOT, GraphPaths
+from graph_context_mem.common.loader import graph_root, GraphPaths
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,7 +22,7 @@ class GraphContextSettings:
 
     @classmethod
     def from_env(cls) -> "GraphContextSettings":
-        root = Path(os.environ.get("GRAPH_CONTEXT_ROOT", str(DEFAULT_SECONDARY_ROOT)))
+        root = graph_root()
         run_id = os.environ.get("GRAPH_CONTEXT_RUN_ID") or None
         index_path = Path(
             os.environ.get("GRAPH_CONTEXT_INDEX", str(Path.cwd() / "indexes" / "context-index.json.gz"))

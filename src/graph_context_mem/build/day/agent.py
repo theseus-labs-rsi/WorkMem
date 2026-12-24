@@ -5,6 +5,7 @@ existing Agent SDK owns tool permissions, conversation state and compaction.
 """
 from __future__ import annotations
 
+from graph_context_mem.common.runtime import resolve_agent_path
 import hashlib
 import json
 import math
@@ -22,7 +23,6 @@ AGENT_FORMAT = 'daily-replay-agent-v4-topic-summary'
 # Legacy cache tag retained: a retry budget changes execution, not valid outputs.
 RECOVERY_POLICY = 'one-same-session-strict-correction-v1'
 PAGE_FORMAT = 'json-characters-v1'
-PROVIDER_URL = 'https://provider.invalid/api/compatible'
 AGENT_INSTRUCTIONS = """本工作区只包含本日数据。先 Read index.json；它简洁列出每个节点，
 index.nodes 是 node_id 唯一允许列表，与完整 manifest.json 的允许列表完全一致。
 阅读目标是尽可能覆盖全部节点及其全部原文分页，而非仅找到少数支持结论的片段。
@@ -98,8 +98,7 @@ class ClaudeCodeDailyReplayAgent:
         self.system_prompt = daily_system_prompt(construction_language)
         self.agent_instructions = select_prompt('day_agent', construction_language, AGENT_INSTRUCTIONS)
         self.config = config
-        self.agent_path = str(agent_path or os.environ.get('GRAPH_CONTEXT_DAILY_AGENT_PATH',
-            '/example/baseline/ClaudeCode.js'))
+        self.agent_path = str(resolve_agent_path(agent_path, daily=True))
         self.node_executable = str(node_executable or os.environ.get('GRAPH_CONTEXT_DAILY_NODE', 'node'))
         self.timeout_seconds = float(timeout_seconds if timeout_seconds is not None else
             os.environ.get('GRAPH_CONTEXT_DAILY_TIMEOUT_SECONDS', '1800'))
@@ -119,7 +118,7 @@ class ClaudeCodeDailyReplayAgent:
 
     @property
     def cache_signature(self):
-        return {'backend': AGENT_FORMAT, 'model': self.config.model, 'provider': PROVIDER_URL,
+        return {'backend': AGENT_FORMAT, 'model': self.config.model, 'provider': self.config.base_url,
             'agent_path': self.agent_path, 'node': self.node_executable,
             'timeout_seconds': self.timeout_seconds, 'page_format': PAGE_FORMAT,
             'page_chars': self.page_chars, 'instructions': self.system_prompt + self.agent_instructions,
@@ -214,7 +213,7 @@ class ClaudeCodeDailyReplayAgent:
         task = {'id': day, 'name': 'Daily Replay', 'prompt': prompt,
             'systemPrompt': {'type': 'preset', 'preset': 'claude_code', 'append': system},
             'cwd': str(workspace.resolve()), 'timeout': self.timeout_seconds,
-            'customProvider': {'apiKeyEnv': 'ARK_API_KEY', 'baseUrl': PROVIDER_URL,
+            'customProvider': {'apiKeyEnv': 'ARK_API_KEY', 'baseUrl': self.config.base_url,
                                'modelName': self.config.model},
             'strictMcpConfig': True, 'settingSources': [], 'mcpServers': {}}
         config_path, report_path = workspace / 'task.json', workspace / 'report.json'

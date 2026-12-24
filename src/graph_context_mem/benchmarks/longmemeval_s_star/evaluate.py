@@ -1,4 +1,5 @@
 """ID-aligned official prompt bridge with explicit pending/error coverage."""
+from graph_context_mem.common.runtime import required
 import ast
 import os
 from pathlib import Path
@@ -53,18 +54,19 @@ def summarize(references, scores, predictions):
     return report
 
 
-def evaluate(layout, run_id, *, judge_model='example-model', judge_base_url=None, env=None, client=None):
+def evaluate(layout, run_id, *, judge_model=None, judge_base_url=None, env=None, client=None):
     verify_prepared(layout)
     environment=dict(os.environ if env is None else env); run=run_path(layout,run_id)
     refs=rows(layout.evaluation); predictions=rows(run/'predictions.jsonl')
     aligned=align(refs,predictions)
     prompt_fn,prompt_sha=load_prompt_function(layout.base/'MemoryAgentBench/llm_based_eval/longmem_qa_evaluate.py')
-    base=judge_base_url or environment.get('LONGMEMEVAL_JUDGE_BASE_URL','https://provider.invalid/v1')
+    judge_model = judge_model or required('LONGMEMEVAL_JUDGE_MODEL', environment)
+    base = judge_base_url or required('LONGMEMEVAL_JUDGE_BASE_URL', environment)
     key=environment.get('LONGMEMEVAL_JUDGE_API_KEY','')
     cap=int(environment.get('ARK_GENERATION_MAX_INPUT_CHARS','262144'))
     if cap<=0: raise ValueError('max_input_chars must be positive')
     judge=dict(model=judge_model,base_url=base,prompt_source_sha256=prompt_sha,max_input_chars=cap,
-        temperature=0,max_tokens=10,variant='upstream_gpt4o' if judge_model=='example-model' else 'custom_judge')
+        temperature=0,max_tokens=10,variant='configured_judge')
     with lock(run/'evaluation'):
         write(run/'evaluation/config.json',judge,immutable=True)
         for ref,prediction in aligned:

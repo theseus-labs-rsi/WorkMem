@@ -209,11 +209,11 @@ def main(argv: Sequence[str] | None = None, *, embedding_provider: EmbeddingProv
         return run_workspace_args(args)
     if args.command=='status':
         from graph_context_mem.legacy.artifact_store import DerivedArtifactStore
-        from graph_context_mem.common.loader import GraphPaths, DEFAULT_SECONDARY_ROOT
+        from graph_context_mem.common.loader import GraphPaths, graph_root
         from graph_context_mem.legacy.construction import ConstructionPipeline
         root=Path(os.environ.get('GRAPH_CONTEXT_DERIVED_ROOT',str(Path.cwd()/'indexes'/'derived')))
         run_id=os.environ.get('GRAPH_CONTEXT_RUN_ID')
-        if not run_id: run_id=GraphPaths.resolve(Path(os.environ.get('GRAPH_CONTEXT_ROOT',str(DEFAULT_SECONDARY_ROOT)))).run_id
+        if not run_id: run_id=GraphPaths.resolve(graph_root()).run_id
         # Reading status never initializes generation, embeddings, or a raw index.
         obj=object.__new__(ConstructionPipeline); obj.store=DerivedArtifactStore(root,run_id)
         _emit(obj.status()); return 0

@@ -1,7 +1,8 @@
-"""Load paired G1 and G2 artifacts directly from the SECONDARY graph root."""
+"""Load paired G1 and G2 artifacts directly from the configured graph root."""
 
 from __future__ import annotations
 
+from graph_context_mem.common.runtime import required
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -11,7 +12,10 @@ from typing import Any, Iterable
 from graph_context_mem.common.models import Channel, ChannelMembership, GraphData, GraphEdge, GraphNode
 
 
-DEFAULT_SECONDARY_ROOT = Path("/example/benchmark/SECONDARY")
+def graph_root() -> Path:
+    return Path(required("GRAPH_CONTEXT_ROOT")).expanduser()
+
+
 _RUN_END_RE = re.compile(r"(\d{8})$")
 
 
@@ -31,9 +35,9 @@ def _run_end(run_id: str) -> str:
     return match.group(1) if match else run_id
 
 
-def discover_run_ids(root: Path = DEFAULT_SECONDARY_ROOT) -> list[str]:
+def discover_run_ids(root: Path | None = None) -> list[str]:
     """Return G1/G2 run identifiers that have all required files."""
-    root = Path(root)
+    root = Path(root) if root is not None else graph_root()
     g1_root = root / "g1_views"
     g2_root = root / "g2_runs"
     if not g1_root.is_dir() or not g2_root.is_dir():
@@ -54,8 +58,8 @@ class GraphPaths:
     g2_output_dir: Path
 
     @classmethod
-    def resolve(cls, root: Path = DEFAULT_SECONDARY_ROOT, run_id: str | None = None) -> "GraphPaths":
-        root = Path(root)
+    def resolve(cls, root: Path | None = None, run_id: str | None = None) -> "GraphPaths":
+        root = Path(root) if root is not None else graph_root()
         paired = discover_run_ids(root)
         selected = run_id or (paired[-1] if paired else None)
         if selected is None or selected not in paired:

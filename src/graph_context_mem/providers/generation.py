@@ -1,5 +1,6 @@
 """Injectable JSON generation; credentials and response bodies never enter errors."""
 from __future__ import annotations
+from graph_context_mem.common.runtime import required
 from dataclasses import dataclass, field
 import json
 import os
@@ -87,9 +88,7 @@ def generation_model(stage=None, *, env=None):
             if not model:
                 raise ValueError(name + ' must not be blank')
             return model
-        if stage in ('monthly_replay', 'monthly_merge'):
-            return 'example-model'
-    return environment.get('ARK_GENERATION_MODEL', 'example-model')
+    return required('ARK_GENERATION_MODEL', environment)
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,7 +116,8 @@ class GenerationConfig:
         key = os.environ.get('ARK_API_KEY', '').strip()
         if not key:
             raise ValueError('ARK_API_KEY is required for generation requests')
-        return cls(os.environ.get('ARK_OPENAI_BASE_URL', 'https://provider.invalid/api/v3').rstrip('/'), generation_model(stage), key,
+        endpoint = 'ARK_OPENAI_BASE_URL' if stage in (None, 'node_summary') else 'ARK_ANTHROPIC_BASE_URL'
+        return cls(required(endpoint).rstrip('/'), generation_model(stage), key,
             requests_per_minute=int(os.environ.get('ARK_GENERATION_RPM','50000')),
             tokens_per_minute=int(os.environ.get('ARK_GENERATION_TPM','10000000')),
             max_concurrency=int(os.environ.get('ARK_GENERATION_CONCURRENCY','32')),

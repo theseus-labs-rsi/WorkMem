@@ -270,7 +270,7 @@ def main(argv=None):
     parser.add_argument('--monthly-step-days', type=int, default=14)
     parser.add_argument('--timeout-seconds', type=int, default=1800)
     parser.add_argument('--construction-language', choices=('zh', 'en'), default='zh')
-    parser.add_argument('--agent-path', default='/example/baseline/ClaudeCode.js')
+    parser.add_argument('--agent-path', default=None)
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--merge-mode', choices=('incremental_pairs', 'incremental_single', 'legacy'), default='incremental_single')
     parser.add_argument('--finalize-tail', action='store_true',

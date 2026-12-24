@@ -52,11 +52,12 @@ bash graphmem.sh --help
 | --- | --- |
 | 节点摘要 | 设置 `ARK_API_KEY`、`ARK_OPENAI_BASE_URL` 和 `ARK_GENERATION_MODEL`。摘要可用 `ARK_NODE_SUMMARY_MODEL` 单独指定。 |
 | 日、周回放 | 可分别设置 `ARK_DAILY_REPLAY_MODEL`、`ARK_WEEKLY_REPLAY_MODEL`，否则沿用通用生成模型。日回放支持 `GRAPH_CONTEXT_DAILY_AGENT_PATH`。 |
-| 月回放与合并 | 显式设置 `ARK_MONTHLY_REPLAY_MODEL` 和 `ARK_MONTHLY_MERGE_MODEL`。这两个阶段有各自的默认值，单独设置通用模型不会覆盖它们。 |
+| 月回放与合并 | 分别用 `ARK_MONTHLY_REPLAY_MODEL` 和 `ARK_MONTHLY_MERGE_MODEL` 覆盖通用生成模型。 |
 | 内置问答 | 使用 `ARK_API_KEY`、`ARK_ANTHROPIC_BASE_URL`、`ARK_GENERATION_MODEL`，通过 `--agent-path` 指定运行器。 |
 | 向量检索（可选） | 设置 `ARK_API_KEY`、`ARK_OPENAI_BASE_URL` 和 `ARK_EMBEDDING_MODEL`。当前适配器向 `embeddings/multimodal` 发送文本，读取 `data.embedding`。 |
 
-**部署限制**　`build` 没有统一的运行器路径或 Agent 服务地址参数。`--agent-path` 在 `query` 和 `run` 中仅作用于问答，`ARK_ANTHROPIC_BASE_URL` 不会覆盖构建端的固定地址。处理真实数据前，请在 `src/graph_context_mem/build/` 中核对日、周、月回放及合并运行器的路径和服务地址，按部署环境调整。
+在仓库外配置并导出环境变量，参见[变量模板](.env.example)。程序不会自动加载 `.env`。Agent 回放、合并和问答共用 `GRAPH_CONTEXT_AGENT_PATH` 与 `ARK_ANTHROPIC_BASE_URL`，日回放可单独指定运行器。未指定阶段模型时使用 `ARK_GENERATION_MODEL`。可选变量不用时请保持未设置。LongMemEval 的数据目录由 `WORKMEM_BENCHMARK_ROOT` 或 `--benchmark-root` 指定，评测另需配置裁判模型、地址和凭据。
+
 
 仅向获准处理源数据的端点发送内容。通过私有环境注入凭据，将输入、工作区和问答输出放在仓库外的独立目录。原始快照、运行日志、向量索引和交付物都可能含有敏感信息。
 

@@ -1,6 +1,7 @@
 """Independent weekly filesystem exploration, without legacy construction imports."""
 from __future__ import annotations
 
+from graph_context_mem.common.runtime import required, resolve_agent_path
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -23,7 +24,6 @@ from graph_context_mem.storage.summaries import validate_project_summaries
 
 MEMORY_TYPES = ('fact', 'procedure', 'preference', 'experience')
 EVENT_TYPES = {'doc_day', 'im_day', 'meeting', 'event'}
-APPROVED_MODEL = 'example-model'
 
 
 def _node_index(nodes):
@@ -286,19 +286,19 @@ def _publish(path, payload):
 class ClaudeCodeWeeklyAgent:
     requires_project_summaries = True
 
-    def __init__(self, agent_path='/example/baseline/ClaudeCode.js',
+    def __init__(self, agent_path=None,
                  node_executable='node', timeout_seconds=1800, env=None, *, config=None, construction_language='zh'):
         from graph_context_mem.build.language import validate_language
         from graph_context_mem.build.week.prompt import weekly_system_prompt
         self.construction_language = validate_language(construction_language)
         self.system_prompt = weekly_system_prompt(construction_language)
         from graph_context_mem.providers.generation import GenerationConfig, generation_model
-        self.agent_path = str(agent_path)
         self.node_executable = str(node_executable)
         self.timeout_seconds = timeout_seconds
         self.env = dict(os.environ if env is None else {**os.environ, **env})
+        self.agent_path = str(resolve_agent_path(agent_path, self.env))
         self.config = config or GenerationConfig(
-            'https://provider.invalid/api/compatible', generation_model('weekly_replay', env=self.env),
+            required('ARK_ANTHROPIC_BASE_URL', self.env).rstrip('/'), generation_model('weekly_replay', env=self.env),
             self.env.get('ARK_API_KEY', ''),
             max_input_chars=int(self.env.get('ARK_GENERATION_MAX_INPUT_CHARS', '262144')))
         if config is not None:
@@ -360,7 +360,7 @@ class ClaudeCodeWeeklyAgent:
             'systemPrompt': {'type': 'preset', 'preset': 'claude_code',
                              'append': self.system_prompt},
             'customProvider': {'apiKeyEnv': 'ARK_API_KEY',
-                'baseUrl': 'https://provider.invalid/api/compatible',
+                'baseUrl': self.config.base_url,
                 'modelName': self.config.model}}]}
         if session is not None:
             config['tasks'][0]['resume'] = session
@@ -530,7 +530,7 @@ def main(argv=None):
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--workers', type=int, default=8)
     parser.add_argument('--construction-language', choices=('zh', 'en'), default='zh')
-    parser.add_argument('--agent-path', default='/example/baseline/ClaudeCode.js')
+    parser.add_argument('--agent-path', default=None)
     parser.add_argument('--timeout-seconds', type=int, default=1800)
     parser.add_argument('--max-corrections', '--weekly-max-corrections', type=int, default=5)
     parser.add_argument('--max-regenerations', '--weekly-max-regenerations', type=int, default=3)

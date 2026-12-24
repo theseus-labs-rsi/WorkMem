@@ -52,11 +52,12 @@ Use Python 3.11+. We verified input preparation and MCP retrieval with Python 3.
 | --- | --- |
 | Node summaries | Set `ARK_API_KEY`, `ARK_OPENAI_BASE_URL`, and `ARK_GENERATION_MODEL`. Override the model with `ARK_NODE_SUMMARY_MODEL`. |
 | Daily and weekly Replay | `ARK_DAILY_REPLAY_MODEL` and `ARK_WEEKLY_REPLAY_MODEL` override the general generation model. Daily Replay accepts `GRAPH_CONTEXT_DAILY_AGENT_PATH`. |
-| Monthly Replay and consolidation | Set `ARK_MONTHLY_REPLAY_MODEL` and `ARK_MONTHLY_MERGE_MODEL` explicitly. These stages have independent defaults that take precedence over the general model. |
+| Monthly Replay and consolidation | Override the general model with `ARK_MONTHLY_REPLAY_MODEL` and `ARK_MONTHLY_MERGE_MODEL` respectively. |
 | Built-in query | Set `ARK_API_KEY`, `ARK_ANTHROPIC_BASE_URL`, and `ARK_GENERATION_MODEL`. Supply the runner with `--agent-path`. |
 | Optional vector search | Set `ARK_API_KEY`, `ARK_OPENAI_BASE_URL`, and `ARK_EMBEDDING_MODEL`. The adapter sends text to `embeddings/multimodal` and expects `data.embedding`. |
 
-**Deployment limits.** The build pipeline has no global override for the agent runner or its endpoint. In `query` and `run`, `--agent-path` applies only to the query. Build agents use fixed service URLs independently of `ARK_ANTHROPIC_BASE_URL`. Before using real records, review and adapt the paths and endpoints for each Replay and consolidation stage in `src/graph_context_mem/build/`.
+Export deployment settings outside the repository using the [environment template](.env.example). Files are not auto-loaded. Replay agents, consolidation and queries share `GRAPH_CONTEXT_AGENT_PATH` and `ARK_ANTHROPIC_BASE_URL`. Leave optional overrides unset to inherit `ARK_GENERATION_MODEL`. For LongMemEval, set `WORKMEM_BENCHMARK_ROOT` or pass `--benchmark-root` and configure the judge model, endpoint and credentials separately.
+
 
 Use only endpoints authorized to process your data. Inject credentials privately. Keep inputs, workspaces, and query outputs in separate directories outside the checkout. Snapshots, logs, indexes, and answers can contain sensitive information.
 
