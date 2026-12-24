@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/figures/workmem-icon.svg" alt="" width="38" height="38" align="absmiddle"> WorkMem</h1>
+<h1 align="center"><img src="assets/figures/workmem-icon.svg" alt="" width="38" height="38" align="absmiddle"> WorkMem</h1>
 
 <p align="center"><strong>Evolving Workspace Memory for Long-Horizon Agents</strong></p>
 
@@ -13,7 +13,7 @@
 
 ## How does work history change a task?
 
-![How work history changes the task and how WorkMem carries review feedback into the next task](docs/figures/vision-example.png)
+![How work history changes the task and how WorkMem carries review feedback into the next task](assets/figures/vision-example.png)
 
 “Write a paper on our retrieval system, including its design and evaluation.” For an enterprise team, that may mean demonstrating latency and cost improvements from deployment while respecting disclosure constraints. For a research team, the same request may call for explaining failures on long documents and validating a new method with public benchmarks and ablations. Both teams need a paper. Their work histories determine its objectives, evaluation, and acceptance criteria.
 
@@ -23,14 +23,14 @@ For example, a reviewer asks for a before-and-after comparison of p95 latency un
 
 The framework distinguishes **Context** from **Memory**. Context organizes documents, messages, meetings, and agent traces while preserving their original content, timestamps, and relationships. Memory distills that evidence into a revisable understanding of the current goals, decisions, and constraints, as well as methods and experience that may carry forward. Agents can trace memory back to the original records to verify its basis and scope.
 
-![WorkMem framework overview](docs/figures/framework-overview.png)
+![WorkMem framework overview](assets/figures/framework-overview.png)
 
 1. **Collect and organize Context.** Imported records retain their source, time, and relationships. Node summaries provide entry points to the originals. Daily Replay reconstructs a day of work, weekly Replay connects seven consecutive days, and monthly Replay aggregates four consecutive weeks. Shared evidence helps align projects across adjacent monthly windows before new developments are consolidated into the project history.
 2. **Construct and reconcile Memory.** Each Replay level proposes facts, procedures, preferences, and experiences with evidence references and a scope of applicability. The system checks the references and their time range, then compares candidates with existing Memory. New evidence can add, reinforce, or revise an item. Unresolved conflicts and candidates awaiting confirmation retain their status.
 3. **Retrieve evidence as the task unfolds.** The agent chooses the scope and level that fit its current information need. MCP provides tools to browse, search, expand relationships, and read originals. Keyword and prebuilt vector indexes can help locate candidates. The agent can start from a project view or time window and follow references to verify a decision, or search the relevant level directly.
 4. **Update Memory over time.** New workspace records, agent deliverables, and user feedback can enter subsequent construction rounds. Replay organizes the new evidence, and consolidation updates the existing project history and Memory so future tasks can build on the latest outcomes.
 
-![Hierarchical Replay across daily, weekly, and monthly windows](docs/figures/temporal-replay.png)
+![Hierarchical Replay across daily, weekly, and monthly windows](assets/figures/temporal-replay.png)
 
 The paper uses 28-day windows with a 21-day stride and 7 days of overlap. Pass `--monthly-step-days 21` to `build` for this stride. The CLI defaults to 14 days. The default `incremental_single` mode first merges two windows, then adds one window at a time.
 
@@ -40,7 +40,7 @@ The paper uses 28-day windows with a 21-day stride and 7 days of overlap. Pass `
 git clone https://github.com/RaymondTang2003/GraphMem.git WorkMem
 cd WorkMem
 python3.11 -m venv .venv
-.venv/bin/python -m pip install -e '.[dev]' 'mcp==2.2.0'
+.venv/bin/python -m pip install -e . 'mcp==2.2.0'
 bash graphmem.sh --help
 ```
 
@@ -129,7 +129,7 @@ PYTHONPATH="$PWD/src" .venv/bin/python -m graph_context_mem.build.pipeline index
   --workspace "$REPLAY_WORKSPACE" --construction-language en --vector-stage final
 ```
 
-See [Calendar workspace](docs/calendar-workspace.md) and [Hierarchical vector indexes](docs/hierarchical-vector-index-2026-10-20.md).
+Use `--chunk-chars` and `--overlap-chars` to tune vector indexing. Chunks default to 3,000 characters with no overlap.
 
 ## 3. Query a workspace
 
@@ -166,7 +166,7 @@ For an existing Replay workspace, clients can use the read-only stdio MCP server
 }
 ```
 
-Use `browse` for catalogs, `search` for candidates, `expand` for related evidence, and `read` for content. Copy returned references and check `content_type` to distinguish originals from summaries. Pass `next_cursor` back as `cursor` without changing other arguments. The server accepts `--as-of YYYY-MM-DD` to limit visibility and `--enable-embedding` for prebuilt vectors. See the [four-tool protocol](docs/four-tool-retrieval.md).
+Use `browse` for catalogs, `search` for candidates, `expand` for related evidence, and `read` for content. Copy returned references and check `content_type` to distinguish originals from summaries. Pass `next_cursor` back as `cursor` without changing other arguments. The server accepts `--as-of YYYY-MM-DD` to limit visibility and `--enable-embedding` for prebuilt vectors.
 
 ## 4. Add new context
 
@@ -176,11 +176,11 @@ The CLI does not write query results back automatically. Publish new source snap
 2. Check stage coverage and read back both a new record and an older record. Check vector availability if enabled.
 3. Point new CLI queries or MCP connections at the new workspace. Retain the previous workspace for existing queries and rollback.
 
-Source hashes bind every workspace to its original input. Checkpoints support resuming the same build. When a workspace already contains additional valid monthly results, `merge-months` can continue consolidation if the committed windows are still an identical prefix. See [Incremental monthly consolidation](docs/incremental-pair-merge.md).
+Source hashes bind every workspace to its original input. Checkpoints support resuming the same build. When a workspace already contains additional valid monthly results, `merge-months` can continue consolidation if the committed windows are still an identical prefix.
 
 ## Development
 
-Build logic lives in `src/graph_context_mem/build/`, retrieval in `src/graph_context_mem/retrieval/`, and the Agent and MCP entry points in `src/graph_context_mem/agent/` and `src/graph_context_mem/interfaces/`. Run `PYTHONPATH="$PWD/src" .venv/bin/python -m pytest` for Python tests. See [Source layout](docs/architecture/source-layout.md).
+Build logic lives in `src/graph_context_mem/build/`, retrieval in `src/graph_context_mem/retrieval/`, and the Agent and MCP entry points in `src/graph_context_mem/agent/` and `src/graph_context_mem/interfaces/`.
 
 ## Acknowledgments
 

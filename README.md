@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/figures/workmem-icon.svg" alt="" width="38" height="38" align="absmiddle"> WorkMem</h1>
+<h1 align="center"><img src="assets/figures/workmem-icon.svg" alt="" width="38" height="38" align="absmiddle"> WorkMem</h1>
 
 <p align="center"><strong>Evolving Workspace Memory for Long-Horizon Agents</strong></p>
 
@@ -13,7 +13,7 @@
 
 ## 同一句指令，为什么会有不同的交付要求？
 
-![同一指令在研究和企业场景下的不同要求，以及 WorkMem 如何将审核反馈带入下一次任务](docs/figures/vision-example.png)
+![同一指令在研究和企业场景下的不同要求，以及 WorkMem 如何将审核反馈带入下一次任务](assets/figures/vision-example.png)
 
 “为我们的检索系统写一篇论文，介绍设计和评估。”在企业团队，这可能意味着用部署数据说明延迟和成本收益，同时遵守披露限制。在研究团队，同一句话可能要求解释长文档检索为什么失败，并用公开基准和消融实验验证新方法。两边都交付论文，但工作历史决定了各自的目标、实验和验收标准。
 
@@ -23,14 +23,14 @@
 
 框架区分 **Context** 和 **Memory**。Context 组织文档、消息、会议和 Agent 执行轨迹，保留原文、时间及记录之间的联系。Memory 将这些证据整理成可修订的理解，例如项目目前的目标、仍适用的决策与约束，以及后续工作可以复用的方法和经验。Agent 可以沿着 Memory 的引用回到原始证据，核实依据和适用范围。
 
-![WorkMem 框架总览](docs/figures/framework-overview.png)
+![WorkMem 框架总览](assets/figures/framework-overview.png)
 
 1. **收集与组织 Context。** 接入的记录保留来源、时间和关系。节点摘要为原文提供检索入口。日级 Replay 还原一天内的工作进展，周级串联连续七天的活动，月级聚合连续四周。相邻月窗共享的证据帮助对齐同一项目，合并阶段将新进展纳入已有项目历史。
 2. **构建与校准 Memory。** 各级 Replay 从证据中提出事实、流程、偏好和经验候选，并记录它们的来源和适用范围。系统核对证据引用和时间范围，再与已有 Memory 对照。新证据可以补充、强化或修订已有条目，仍有冲突或待确认的内容保留其状态。
 3. **按任务逐步取证。** Agent 根据当前步骤缺少的信息选择检索范围和粒度。MCP 提供目录浏览、搜索、关系展开和原文读取。关键词检索与预建向量索引可共同定位候选。Agent 可以从项目或时间窗口的摘要出发，沿引用核实具体决策，也可以直接检索所需层级。
 4. **持续更新。** 新的工作记录、Agent 交付物和用户反馈可以进入下一轮构建。后续 Replay 继续组织新增证据，合并阶段在既有状态上更新项目历史和 Memory，使后续任务能够继承新的工作结果。
 
-![按日、周、月组织 Context 的 Replay 流程](docs/figures/temporal-replay.png)
+![按日、周、月组织 Context 的 Replay 流程](assets/figures/temporal-replay.png)
 
 论文的月窗长 28 天，步长 21 天，相邻窗口重叠 7 天。要使用这个步长，在 `build` 中加上 `--monthly-step-days 21`。仓库默认步长为 14 天。默认合并模式 `incremental_single` 先合并两个窗口，再逐个加入新窗口。
 
@@ -40,7 +40,7 @@
 git clone https://github.com/RaymondTang2003/GraphMem.git WorkMem
 cd WorkMem
 python3.11 -m venv .venv                 # Python 3.11 或更高
-.venv/bin/python -m pip install -e '.[dev]' 'mcp==2.2.0'
+.venv/bin/python -m pip install -e . 'mcp==2.2.0'
 bash graphmem.sh --help
 ```
 
@@ -143,7 +143,7 @@ REPLAY_WORKSPACE/
      --workspace "$REPLAY_WORKSPACE" --construction-language zh --vector-stage final
    ```
 
-详细的输入校验、锁和检查点行为见 [Calendar workspace](docs/calendar-workspace.md)，向量参数见 [分层向量索引](docs/hierarchical-vector-index-2026-10-20.md)。
+运行 `bash graphmem.sh build --help` 可查看构建参数。用 `--chunk-chars` 和 `--overlap-chars` 控制向量索引切片，默认每片 3000 个字符且不重叠。
 
 ## 3. 入库后使用
 
@@ -180,7 +180,7 @@ bash graphmem.sh query --workspace "$REPLAY_WORKSPACE" \
 }
 ```
 
-用 `browse` 浏览目录，`search` 检索候选，`expand` 沿关系扩展，`read` 读取证据。复制返回的引用，按 `content_type` 区分原文与摘要。若有 `next_cursor`，保持其他参数不变并将它作为 `cursor` 继续读取。MCP 服务启动时可用 `--as-of YYYY-MM-DD` 限制可见时间，用 `--enable-embedding` 启用已建向量索引。详见[四工具检索](docs/four-tool-retrieval.md)。
+用 `browse` 浏览目录，`search` 检索候选，`expand` 沿关系扩展，`read` 读取证据。复制返回的引用，按 `content_type` 区分原文与摘要。若有 `next_cursor`，保持其他参数不变并将它作为 `cursor` 继续读取。MCP 服务启动时可用 `--as-of YYYY-MM-DD` 限制可见时间，用 `--enable-embedding` 启用已建向量索引。
 
 ## 4. 持续接入新的 Context
 
@@ -199,16 +199,11 @@ bash graphmem.sh query --workspace "$REPLAY_WORKSPACE" \
 2. **构建与验收。** 在独立目录执行 `build`，确认范围、阶段状态及最新记录的证据可读。抽查一条旧记录和一条新增记录，确认能从目录定位并读回原文。向量模式也检查对应索引可用。
 3. **切换与回滚。** 给新查询传入新工作区路径，或重启 MCP 连接并切换 `--workspace`。进行中的任务继续使用原快照。保留上一版目录，需要回滚时将新查询指回原路径。调度、健康检查和切换由部署侧负责。
 
-最终合并的版本约束见 [月级增量合并](docs/incremental-pair-merge.md)。
-
 ## 开发入口
 
 - 构建：`src/graph_context_mem/build/`
 - 检索与证据：`src/graph_context_mem/retrieval/`
 - Agent 与 MCP：`src/graph_context_mem/agent/`、`src/graph_context_mem/interfaces/`
-- 测试：`PYTHONPATH="$PWD/src" .venv/bin/python -m pytest`
-
-完整的源码结构见 [Source layout](docs/architecture/source-layout.md)。
 
 ## 致谢
 

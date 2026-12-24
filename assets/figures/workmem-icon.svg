@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+<title id="title">WorkMem icon</title>
+<rect x="3" y="3" width="122" height="122" rx="28" fill="#101325" stroke="#2D3651" stroke-width="2"/>
+
+<path d="M38 59V42L46 27L66 21L76 33L93 43L87 55H70L59 66V82L69 92H84L92 83L85 75H75"
+ fill="none" stroke="#61F4E6" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M38 59L59 66L38 79L42 93L55 105H81L98 91" fill="none" stroke="#8B82FC" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M46 27L54 44L38 59M54 44L70 55" fill="none" stroke="#61F4E6" stroke-width="3.5" stroke-linecap="round" opacity=".64"/>
+<circle cx="46" cy="27" r="5" fill="#61F4E6"/>
+<circle cx="54" cy="44" r="4.5" fill="#61F4E6"/>
+<circle cx="38" cy="59" r="5" fill="#61F4E6"/>
+<circle cx="59" cy="66" r="5" fill="#61F4E6"/>
+<circle cx="38" cy="79" r="4.5" fill="#A39BFF"/>
+<circle cx="67" cy="38" r="3.4" fill="#FE6EB8"/>
+<path d="M92 87L100 89L98 97" fill="none" stroke="#FE6EB8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="75" cy="75" r="4" fill="#61F4E6"/>
+
+</svg>
