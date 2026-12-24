@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "workmem": {
+      "command": "/absolute/path/to/WorkMem/.venv/bin/python",
+      "args": [
+        "-m",
+        "graph_context_mem.interfaces.workspace_mcp",
+        "--workspace",
+        "/absolute/path/to/workspace"
+      ],
+      "env": {
+        "PYTHONPATH": "/absolute/path/to/WorkMem/src"
+      }
+    }
+  }
+}

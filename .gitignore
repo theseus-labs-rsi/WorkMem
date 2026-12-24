@@ -28,3 +28,6 @@ docs/**/*.diff
 docs/monthly-generic-s1-continuation-20261016.md
 docs/vector-three-query-test-2026-10-20.md
 docs/weekly-four-manual-quality-review-2026-10-16.md
+
+# Per-machine MCP configuration. See .mcp.example.json.
+/.mcp.json

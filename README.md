@@ -1,36 +1,29 @@
-<h1 align="center"><img src="docs/figures/hippocampus-wordmark.svg" alt="Hippocampus" width="265" height="48"></h1>
+<h1 align="center"><img src="docs/figures/workmem-icon.svg" alt="" width="38" height="38" align="absmiddle"> WorkMem</h1>
 
-<p align="center"><strong>Evolving Agents Require Long-Horizon Memory</strong></p>
+<p align="center"><strong>Evolving Workspace Memory for Long-Horizon Agents</strong></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Official%20Website-link%20pending-lightgrey" alt="Official Website link pending">
-  <img src="https://img.shields.io/badge/Hugging%20Face-link%20pending-lightgrey?logo=huggingface" alt="Hugging Face link pending">
-  <img src="https://img.shields.io/badge/Hierarchical%20Replay-5865F2" alt="Hierarchical Replay">
-  <img src="https://img.shields.io/badge/Evidence%20Retrieval-16867A" alt="Evidence Retrieval">
-  <img src="https://img.shields.io/badge/MCP-30363D" alt="MCP">
+  <a href="https://arxiv.org/abs/2612.20547">arXiv:2612.20547</a> ·
+  <a href="https://arxiv.org/pdf/2612.20547">PDF</a>
 </p>
 
 <p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
-## Vision：让 Agent 理解工作如何继续
+**WorkMem 帮助 Agent 在跨会话的任务中判断哪些历史要求仍然有效。** 它将工作记录组织为可追溯的上下文，并根据新证据更新记忆。
+
+## 同一句指令，为什么会有不同的交付要求？
 
 ![同一指令在研究和企业场景下的不同要求，以及 WorkMem 如何将审核反馈带入下一次任务](docs/figures/vision-example.png)
 
 “为我们的检索系统写一篇论文，介绍设计和评估。”在企业团队，这可能意味着用部署数据说明延迟和成本收益，同时遵守披露限制。在研究团队，同一句话可能要求解释长文档检索为什么失败，并用公开基准和消融实验验证新方法。两边都交付论文，但工作历史决定了各自的目标、实验和验收标准。
 
-**记忆系统即使找齐了相关记录，Agent 仍可能理解错任务。** 旧计划和后来获批的变更都可能被召回，只有结合它们的先后关系和适用范围，才能判断当前该遵循哪项要求。否则，用户每次委派都得重新交代过去的决定以及它们对当下工作的含义。
+例如，评审要求在相同负载下比较上线前后的 p95 延迟。Agent 需要把这条新要求写进评估方案，同时保留此前“只披露获批汇总数据”的约束。
 
-我们希望 Agent 能自行从证据中恢复当前指令省略的要求，并随着新决策、工作结果和反馈更新理解，让下一次委派能够接续已有工作。
-
-## 什么是 Hippocampus
-
-**Hippocampus 是面向长期工作任务的 Agent 记忆框架。** 论文中称该系统为 **WorkMem**，用于实现 Evolving Workspace Memory（演化式工作空间记忆）。 当用户说“更新项目计划”时，真正的任务还取决于之前定下的方向、后来收紧的范围，以及哪些工作已经完成。Hippocampus 帮助 Agent 从历史记录中恢复这些未写在当前指令里的要求，并判断它们对当前任务是否仍然适用。
+## WorkMem 如何使用历史记录
 
 框架区分 **Context** 和 **Memory**。Context 组织文档、消息、会议和 Agent 执行轨迹，保留原文、时间及记录之间的联系。Memory 将这些证据整理成可修订的理解，例如项目目前的目标、仍适用的决策与约束，以及后续工作可以复用的方法和经验。Agent 可以沿着 Memory 的引用回到原始证据，核实依据和适用范围。
 
-## 技术原理
-
-![Hippocampus 框架总览](docs/figures/framework-overview.png)
+![WorkMem 框架总览](docs/figures/framework-overview.png)
 
 1. **收集与组织 Context。** 接入的记录保留来源、时间和关系。节点摘要为原文提供检索入口。日级 Replay 还原一天内的工作进展，周级串联连续七天的活动，月级聚合连续四周。相邻月窗共享的证据帮助对齐同一项目，合并阶段将新进展纳入已有项目历史。
 2. **构建与校准 Memory。** 各级 Replay 从证据中提出事实、流程、偏好和经验候选，并记录它们的来源和适用范围。系统核对证据引用和时间范围，再与已有 Memory 对照。新证据可以补充、强化或修订已有条目，仍有冲突或待确认的内容保留其状态。
@@ -39,36 +32,39 @@
 
 ![按日、周、月组织 Context 的 Replay 流程](docs/figures/temporal-replay.png)
 
-Replay 图采用论文中的 28 天窗口、21 天步长和重叠批次合并。仓库当前默认使用 14 天步长，最终合并模式为 `incremental_single`。
+论文的月窗长 28 天，步长 21 天，相邻窗口重叠 7 天。要使用这个步长，在 `build` 中加上 `--monthly-step-days 21`。仓库默认步长为 14 天。默认合并模式 `incremental_single` 先合并两个窗口，再逐个加入新窗口。
 
 ## 1. 安装与配置
 
 ```bash
-git clone git@github.com:RaymondTang2003/GraphMem.git Hippocampus
-cd Hippocampus
+git clone https://github.com/RaymondTang2003/GraphMem.git WorkMem
+cd WorkMem
 python3.11 -m venv .venv                 # Python 3.11 或更高
-.venv/bin/python -m pip install -e '.[dev]'
-npm ci                                   # 建议使用 Node.js 22
+.venv/bin/python -m pip install -e '.[dev]' 'mcp==2.2.0'
 bash graphmem.sh --help
 ```
 
-每个 checkout 使用自己的虚拟环境。若共用远端已有的环境，用 `bash graphmem.sh`（可用 `GRAPHMEM_PYTHON` 覆盖解释器），或在直接执行 Python 模块时设置 `PYTHONPATH="$PWD/src"`，确保加载当前 checkout 的代码。
+使用 Python 3.11 及以上版本。输入校验和 MCP 检索示例已在 Python 3.13 和 `mcp==2.2.0` 下验证。MCP 服务使用 2.x 的 `MCPServer` 接口。`graphmem.sh` 默认使用仓库内的 `.venv/bin/python`，可用 `GRAPHMEM_PYTHON` 指定其他解释器。只想验证数据格式时，直接运行下方的 `prepare`，无需模型凭据。
 
-| 运行资源 | 用途与配置 |
+**完整构建与内置问答还需要外部运行器。** 仓库未包含 `ClaudeCode.js`。建议使用 Node.js 22，在仓库根目录运行 `npm ci` 安装 Claude Agent SDK，并确保运行器能加载该 SDK。部署前请核对下列配置。
+
+| 环节 | 配置 |
 | --- | --- |
-| 生成模型 | 由进程环境注入 `ARK_API_KEY`，配置 `ARK_OPENAI_BASE_URL` 和 `ARK_GENERATION_MODEL`。节点摘要走 OpenAI 兼容端点。 |
-| Agent 模型 | 日／周／月 Replay、最终合并和内置问答使用 ClaudeCode 运行器。给运行环境配置 `ARK_ANTHROPIC_BASE_URL` 和生成模型。 |
-| ClaudeCode.js | 仓库外依赖。完整构建的若干阶段仍默认依赖 `/example/baseline/ClaudeCode.js`，运行器及其 Claude Agent SDK 依赖须部署并可读。日级可用 `GRAPH_CONTEXT_DAILY_AGENT_PATH` 覆盖，查询可用 `--agent-path` 覆盖。迁到其他机器前须适配其他构建阶段的运行器路径，当前一体化 build 没有统一的路径覆盖参数。 |
-| Embedding 模型 | 可选。配置 `ARK_EMBEDDING_MODEL`、OpenAI 兼容端点和对应凭据。建库用 `--enable-vectors`，问答用 `--enable-embedding`。 |
-| 磁盘 | 源数据只读。给构建工作区和问答输出分别准备可写位置，放在源目录之外。预计空间时要包含原始快照、各级结果、检查点和模型诊断。 |
+| 节点摘要 | 设置 `ARK_API_KEY`、`ARK_OPENAI_BASE_URL` 和 `ARK_GENERATION_MODEL`。摘要可用 `ARK_NODE_SUMMARY_MODEL` 单独指定。 |
+| 日、周回放 | 可分别设置 `ARK_DAILY_REPLAY_MODEL`、`ARK_WEEKLY_REPLAY_MODEL`，否则沿用通用生成模型。日回放支持 `GRAPH_CONTEXT_DAILY_AGENT_PATH`。 |
+| 月回放与合并 | 显式设置 `ARK_MONTHLY_REPLAY_MODEL` 和 `ARK_MONTHLY_MERGE_MODEL`。这两个阶段有各自的默认值，单独设置通用模型不会覆盖它们。 |
+| 内置问答 | 使用 `ARK_API_KEY`、`ARK_ANTHROPIC_BASE_URL`、`ARK_GENERATION_MODEL`，通过 `--agent-path` 指定运行器。 |
+| 向量检索（可选） | 设置 `ARK_API_KEY`、`ARK_OPENAI_BASE_URL` 和 `ARK_EMBEDDING_MODEL`。当前适配器向 `embeddings/multimodal` 发送文本，读取 `data.embedding`。 |
 
-从部署环境或私有配置注入密钥。使用远端模型时，构建和问答可能向配置的端点发送用于生成或检索的源内容。先确认数据允许进入该端点，并按同等权限保护工作区、日志和答案。
+**部署限制**　`build` 没有统一的运行器路径或 Agent 服务地址参数。`--agent-path` 在 `query` 和 `run` 中仅作用于问答，`ARK_ANTHROPIC_BASE_URL` 不会覆盖构建端的固定地址。处理真实数据前，请在 `src/graph_context_mem/build/` 中核对日、周、月回放及合并运行器的路径和服务地址，按部署环境调整。
+
+仅向获准处理源数据的端点发送内容。通过私有环境注入凭据，将输入、工作区和问答输出放在仓库外的独立目录。原始快照、运行日志、向量索引和交付物都可能含有敏感信息。
 
 ## 2. 准备数据与构建
 
 ### 输入文件
 
-Hippocampus 接收两个 UTF-8 JSONL 文件。每个非空行是一个独立 JSON 对象，整个文件不包在数组中。上游负责把文档、消息或操作记录整理成节点，并按需提供它们之间的关系。
+WorkMem 接收两个 UTF-8 JSONL 文件。每个非空行是一个独立 JSON 对象，整个文件不包在数组中。上游负责把文档、消息或操作记录整理成节点，并按需提供它们之间的关系。
 
 | 文件 | 字段 | 含义 |
 | --- | --- | --- |
@@ -96,25 +92,36 @@ Hippocampus 接收两个 UTF-8 JSONL 文件。每个非空行是一个独立 JSO
 {"edge_id":"edge:001","from_node_id":"doc:002","to_node_id":"doc:001"}
 ```
 
-`graph_date` 接受 `YYYY-MM-DD` 或带时区的 ISO 时间戳。日期按 Asia/Shanghai 分组，周以周一开始。空日期记录单独保留，未进入日级 Replay。构建日期参数要成对提供，首尾均包含，省略时按有日期节点的完整区间处理。
+`graph_date` 接受 `YYYY-MM-DD` 或带时区的 ISO 时间戳。日期按 Asia/Shanghai 分组，周以周一开始。空日期记录单独保留，未进入日级 Replay。`--start-date` 和 `--end-date` 要成对提供，首尾均包含，省略时按有日期节点的完整区间处理。
+
+将上面的两段示例分别保存到 `$HOME/workmem-data/source/` 下对应的文件中。两天的数据适合验证输入，无法生成完整月窗。
 
 ```bash
-NODES_FILE=/srv/hippocampus/sources/team-v1/nodes.jsonl
-EDGES_FILE=/srv/hippocampus/sources/team-v1/edges.jsonl
-REPLAY_WORKSPACE=/srv/hippocampus/replays/team-v1
+DATA_DIR="$HOME/workmem-data"
+NODES_FILE="$DATA_DIR/source/nodes.jsonl"
+EDGES_FILE="$DATA_DIR/source/edges.jsonl"
+REPLAY_WORKSPACE="$DATA_DIR/workspace"
 
 # 不调模型。先验证和快照输入，也可让后续 build 直接完成这一步。
 PYTHONPATH="$PWD/src" .venv/bin/python -m graph_context_mem.build.pipeline prepare \
   --nodes-file "$NODES_FILE" --edges-file "$EDGES_FILE" \
-  --workspace "$REPLAY_WORKSPACE" --construction-language en
+  --workspace "$REPLAY_WORKSPACE" --construction-language zh
+```
 
+**无需密钥即可试用。** 完成 `prepare` 后，可直接按下方的 MCP 配置连接 `$REPLAY_WORKSPACE`。先用 `search` 搜索“验证记录”，将返回的 `ref` 放入 `read` 的 `refs` 数组读取正文。再用 `expand` 和 `relations: ["graph"]` 找到关联的项目计划。此时还没有生成摘要和记忆。
+
+### 完整构建
+
+配置好外部运行器和模型后，将 `NODES_FILE` 和 `EDGES_FILE` 指向覆盖足够日期的快照，将 `REPLAY_WORKSPACE` 指向新目录。
+
+```bash
 bash graphmem.sh build \
   --nodes-file "$NODES_FILE" --edges-file "$EDGES_FILE" \
   --workspace "$REPLAY_WORKSPACE" \
-  --construction-language en --progress plain
+  --construction-language zh --progress plain
 ```
 
-每批新的输入快照使用独立的输出目录。若想先试一小段，给 `prepare` 和 `build` 使用相同的语言和日期参数并选独立工作区。建议覆盖至少四个完整周以验证月级产出，最终合并默认需要前两个合格月窗建立首个版本。较短数据的上层可能显示 `waiting` 或尚未构建。
+保持 `prepare` 和 `build` 的语言与日期范围一致。按完整周计算，首个月窗需要 4 周，默认步长下两个窗口需要 6 周，论文步长下需要 7 周。检查构建报告的 `project_evolution.published_current` 与 `uncovered_date_ranges`。即使命令退出码为 0，`waiting` 也可能表示尚未发布最终结果。
 
 ### 构建产物、恢复和检查
 
@@ -129,11 +136,11 @@ REPLAY_WORKSPACE/
 
 1. 构建顺序为节点摘要 → 日级 → 周级 → 月级 → 最终合并。摘要语言由 `--construction-language zh|en` 控制，源文本保持原语言。
 2. 检查构建报告中的各阶段状态和覆盖范围。根 `manifest.json` 显示节点摘要完成时，仍需检查 Replay 和最终产物。试跑、等待和部分阶段完成应按实际覆盖对外提供。
-3. 中断后用相同的源快照、日期范围和构建参数重跑。有效检查点可以复用。阶段命令见 `graph_context_mem.build.pipeline --help`，可单独运行 `replay-days`、`replay-weeks`、`replay-months` 或 `merge-months`。仅补向量时，配置 embedding 环境并传入构建时的语言，下例为英文工作区。
+3. 中断后用相同的源快照、日期范围和构建参数重跑。有效检查点可以复用。阶段命令见 `graph_context_mem.build.pipeline --help`，可单独运行 `replay-days`、`replay-weeks`、`replay-months` 或 `merge-months`。构建时加 `--enable-vectors` 可同步建立索引。仅补向量时，配置 embedding 环境并传入构建时的语言，下例为中文工作区。
 
    ```bash
    PYTHONPATH="$PWD/src" .venv/bin/python -m graph_context_mem.build.pipeline index-vectors \
-     --workspace "$REPLAY_WORKSPACE" --construction-language en --vector-stage final
+     --workspace "$REPLAY_WORKSPACE" --construction-language zh --vector-stage final
    ```
 
 详细的输入校验、锁和检查点行为见 [Calendar workspace](docs/calendar-workspace.md)，向量参数见 [分层向量索引](docs/hierarchical-vector-index-2026-10-20.md)。
@@ -145,33 +152,35 @@ REPLAY_WORKSPACE/
 ```bash
 bash graphmem.sh query --workspace "$REPLAY_WORKSPACE" \
   --agent-path /absolute/path/to/ClaudeCode.js \
-  --query '请结合历史记录整理当前进度、关键决策和待办。'
+  --prompt-language zh --query '请结合历史记录整理当前进度、关键决策和待办。'
 ```
 
-长任务用 `--query-file` 读取 UTF-8 文件。已建向量且设置 embedding 后，追加 `--enable-embedding`。输出 JSON 包含状态和 `run_dir`，成功时可在该目录查看 `answer.md` 与 `result.json`。每题使用独立的任务目录。只想使用已有索引时执行 `query`。需要串联构建和查询时使用 `bash graphmem.sh run`。
+`--prompt-language zh` 选择中文系统提示词，默认语言为英文。长任务用 `--query-file` 读取 UTF-8 文件。已建向量且设置 embedding 后，追加 `--enable-embedding`。输出 JSON 包含状态和 `run_dir`，成功时可在该目录查看 `answer.md` 与 `result.json`。每题使用独立的任务目录。只想使用已有索引时执行 `query`。需要串联构建和查询时使用 `bash graphmem.sh run`。
 
 ### 把记忆接给其他 Agent
 
-Replay MCP 为只读 stdio 服务，由客户端启动。以下是通用配置示例，将两个绝对路径替换成实际位置。直接用 MCP 浏览和关键词检索时，客户端自行负责问答，不需要仓库外的 ClaudeCode.js。
+已有 Replay 工作区时，可直接使用只读 stdio MCP 服务。浏览、关键词检索和读取原文无需外部运行器或模型。将[配置模板](.mcp.example.json) 中的路径替换为本机绝对路径（包括展开后的工作区路径），再交给客户端。仓库忽略本地 `.mcp.json`。
 
 ```json
 {
   "mcpServers": {
-    "hippocampus": {
-      "command": "/absolute/path/to/Hippocampus/.venv/bin/python",
+    "workmem": {
+      "command": "/absolute/path/to/WorkMem/.venv/bin/python",
       "args": [
-        "-m", "graph_context_mem.interfaces.workspace_mcp",
-        "--workspace", "/srv/hippocampus/replays/team-v1"
+        "-m",
+        "graph_context_mem.interfaces.workspace_mcp",
+        "--workspace",
+        "/absolute/path/to/workspace"
       ],
       "env": {
-        "PYTHONPATH": "/absolute/path/to/Hippocampus/src"
+        "PYTHONPATH": "/absolute/path/to/WorkMem/src"
       }
     }
   }
 }
 ```
 
-先用 `browse` 查看项目和时间目录，再用 `search` 查找候选，用 `expand` 找来源和关系，用 `read` 打开原文。沿工具返回的 `ref`、`source_refs` 和 `next_cursor` 继续读取。历史任务可在服务启动时传 `--as-of` 限制可见时间。向量模式需额外传 `--enable-embedding` 并为服务进程注入相应模型配置。完整协议见 [四工具检索](docs/four-tool-retrieval.md)。
+用 `browse` 浏览目录，`search` 检索候选，`expand` 沿关系扩展，`read` 读取证据。复制返回的引用，按 `content_type` 区分原文与摘要。若有 `next_cursor`，保持其他参数不变并将它作为 `cursor` 继续读取。MCP 服务启动时可用 `--as-of YYYY-MM-DD` 限制可见时间，用 `--enable-embedding` 启用已建向量索引。详见[四工具检索](docs/four-tool-retrieval.md)。
 
 ## 4. 持续接入新的 Context
 
@@ -203,16 +212,20 @@ Replay MCP 为只读 stdio 服务，由客户端启动。以下是通用配置�
 
 ## 致谢
 
-感谢参与 Hippocampus 开发、测试和文档改进的贡献者，以及项目所依赖的开源工具的维护者。
+感谢参与 WorkMem 开发、测试和文档改进的贡献者，以及项目所依赖的开源工具的维护者。
 
 ## 引用
 
-可使用以下 BibTeX 引用 Hippocampus 软件仓库。
+如果 WorkMem 对你的研究有帮助，请引用[论文](https://arxiv.org/abs/2612.20547)。
 
 ```bibtex
-@misc{hippocampus,
-  title = {Hippocampus: Evolving Agents Require Long-Horizon Memory},
-  howpublished = {Software repository},
-  url = {https://github.com/RaymondTang2003/GraphMem}
+@misc{tang2026workmem,
+  title         = {{WorkMem}: Evolving Workspace Memory for Long-Horizon Agents},
+  author        = {Zirui Tang and Le Zhou and Qinya Li and Xuanhe Zhou and Fan Wu},
+  year          = {2026},
+  eprint        = {2612.20547},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.AI},
+  url           = {https://arxiv.org/abs/2612.20547}
 }
 ```
