@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="142" height="24" viewBox="0 0 142 24" role="img" aria-label="arXiv 2612.20547">
+  <title>arXiv 2612.20547</title>
+  <rect width="142" height="24" rx="5" fill="#242e40"/>
+  <path d="M60 0h77a5 5 0 0 1 5 5v14a5 5 0 0 1-5 5H60z" fill="#b31b1b"/>
+  <g fill="none" stroke="white" stroke-linecap="round" stroke-width="1.65">
+    <path d="M8 5.6 19 18.4M18.2 6 8.7 18"/>
+    <path d="m8 5.6 6 4.5m5 8.3-6.1-4.8" opacity=".72"/>
+  </g>
+  <g fill="#fff" font-family="Arial,Helvetica,sans-serif" font-size="12" text-anchor="middle">
+    <text x="39" y="16.2" font-weight="600">arXiv</text>
+    <text x="101" y="16.2" letter-spacing=".3">2612.20547</text>
+  </g>
+</svg>

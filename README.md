@@ -3,8 +3,8 @@
 <p align="center"><strong>Evolving Workspace Memory for Long-Horizon Agents</strong></p>
 
 <p align="center">
-  <a href="https://arxiv.org/abs/2612.20547">arXiv:2612.20547</a> ·
-  <a href="https://arxiv.org/pdf/2612.20547">PDF</a>
+  <a href="https://arxiv.org/abs/2612.20547"><img src="assets/badges/arxiv.svg" height="24" alt="arXiv 2612.20547" /></a>&nbsp;
+  <a href="https://arxiv.org/pdf/2612.20547"><img src="assets/badges/pdf.svg" height="24" alt="PDF" /></a>
 </p>
 
 <p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
