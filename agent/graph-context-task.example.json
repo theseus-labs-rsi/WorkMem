@@ -12,7 +12,7 @@
         "modelName": "your-model-id"
       },
       "mcpServers": {
-        "graph-context-mem": {
+        "replay-workspace": {
           "command": "/absolute/path/to/WorkMem/.venv/bin/python",
           "args": [
             "-m",
@@ -24,7 +24,10 @@
             "PYTHONPATH": "/absolute/path/to/WorkMem/src"
           }
         }
-      }
+      },
+      "toolPolicy": "replay_workspace",
+      "strictMcpConfig": true,
+      "settingSources": []
     }
   ]
 }

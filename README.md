@@ -41,23 +41,24 @@ git clone https://github.com/RaymondTang2003/GraphMem.git WorkMem
 cd WorkMem
 python3.11 -m venv .venv                 # Python 3.11 或更高
 .venv/bin/python -m pip install -e . 'mcp==2.2.0'
-bash graphmem.sh --help
+bash workmem.sh --help
 ```
 
-使用 Python 3.11 及以上版本。输入校验和 MCP 检索示例已在 Python 3.13 和 `mcp==2.2.0` 下验证。MCP 服务使用 2.x 的 `MCPServer` 接口。`graphmem.sh` 默认使用仓库内的 `.venv/bin/python`，可用 `GRAPHMEM_PYTHON` 指定其他解释器。只想验证数据格式时，直接运行下方的 `prepare`，无需模型凭据。
+使用 Python 3.11 及以上版本。输入校验和 MCP 检索示例已在 Python 3.13 和 `mcp==2.2.0` 下验证。MCP 服务使用 2.x 的 `MCPServer` 接口。`workmem.sh` 默认使用仓库内的 `.venv/bin/python`，可用 `GRAPHMEM_PYTHON` 指定其他解释器。只想验证数据格式时，直接运行下方的 `prepare`，无需模型凭据。
 
-**完整构建与内置问答还需要外部运行器。** 仓库未包含 `ClaudeCode.js`。建议使用 Node.js 22，在仓库根目录运行 `npm ci` 安装 Claude Agent SDK，并确保运行器能加载该 SDK。部署前请核对下列配置。
+**完整构建和问答** 使用仓库内的 [Agent 运行器](agent/run.mjs)。在仓库根目录用 Node.js 22 运行 `npm ci`。周、月回放和合并会运行辅助脚本，需要 Claude Agent SDK 的命令沙箱。Linux 请先安装 `bubblewrap` 和 `socat`，并确认系统允许沙箱运行。请在隔离的开发环境中处理可信工作区。
 
 | 环节 | 配置 |
 | --- | --- |
 | 节点摘要 | 设置 `ARK_API_KEY`、`ARK_OPENAI_BASE_URL` 和 `ARK_GENERATION_MODEL`。摘要可用 `ARK_NODE_SUMMARY_MODEL` 单独指定。 |
 | 日、周回放 | 可分别设置 `ARK_DAILY_REPLAY_MODEL`、`ARK_WEEKLY_REPLAY_MODEL`，否则沿用通用生成模型。日回放支持 `GRAPH_CONTEXT_DAILY_AGENT_PATH`。 |
 | 月回放与合并 | 分别用 `ARK_MONTHLY_REPLAY_MODEL` 和 `ARK_MONTHLY_MERGE_MODEL` 覆盖通用生成模型。 |
-| 内置问答 | 使用 `ARK_API_KEY`、`ARK_ANTHROPIC_BASE_URL`、`ARK_GENERATION_MODEL`，通过 `--agent-path` 指定运行器。 |
+| 内置问答 | 使用 `ARK_API_KEY`、`ARK_ANTHROPIC_BASE_URL`、`ARK_GENERATION_MODEL`，可通过 `--agent-path` 指定运行器。 |
 | 向量检索（可选） | 设置 `ARK_API_KEY`、`ARK_OPENAI_BASE_URL` 和 `ARK_EMBEDDING_MODEL`。当前适配器向 `embeddings/multimodal` 发送文本，读取 `data.embedding`。 |
 
-在仓库外配置并导出环境变量，参见[变量模板](.env.example)。程序不会自动加载 `.env`。Agent 回放、合并和问答共用 `GRAPH_CONTEXT_AGENT_PATH` 与 `ARK_ANTHROPIC_BASE_URL`，日回放可单独指定运行器。未指定阶段模型时使用 `ARK_GENERATION_MODEL`。可选变量不用时请保持未设置。LongMemEval 的数据目录由 `WORKMEM_BENCHMARK_ROOT` 或 `--benchmark-root` 指定，评测另需配置裁判模型、地址和凭据。
+在仓库外配置并导出环境变量，参见[变量模板](.env.example)。程序不会自动加载 `.env`。Agent 回放、合并和问答共用 `ARK_ANTHROPIC_BASE_URL`，如需替换内置运行器可设置 `GRAPH_CONTEXT_AGENT_PATH`，日回放可单独指定运行器。未指定阶段模型时使用 `ARK_GENERATION_MODEL`。可选变量不用时请保持未设置。LongMemEval 的数据目录由 `WORKMEM_BENCHMARK_ROOT` 或 `--benchmark-root` 指定，评测另需配置裁判模型、地址和凭据。
 
+**独立调用**　复制 [任务模板](agent/graph-context-task.example.json) 到仓库外，填写目录、服务地址和模型，导出 `ARK_API_KEY` 后运行 `node agent/run.mjs "$TASK_FILE" -o "$REPORT_FILE"`。每次处理一个任务。模板所用的工作目录须事先创建，单独存放本次任务的文件。
 
 仅向获准处理源数据的端点发送内容。通过私有环境注入凭据，将输入、工作区和问答输出放在仓库外的独立目录。原始快照、运行日志、向量索引和交付物都可能含有敏感信息。
 
@@ -113,10 +114,10 @@ PYTHONPATH="$PWD/src" .venv/bin/python -m graph_context_mem.build.pipeline prepa
 
 ### 完整构建
 
-配置好外部运行器和模型后，将 `NODES_FILE` 和 `EDGES_FILE` 指向覆盖足够日期的快照，将 `REPLAY_WORKSPACE` 指向新目录。
+配置好模型后，将 `NODES_FILE` 和 `EDGES_FILE` 指向覆盖足够日期的快照，将 `REPLAY_WORKSPACE` 指向新目录。
 
 ```bash
-bash graphmem.sh build \
+bash workmem.sh build \
   --nodes-file "$NODES_FILE" --edges-file "$EDGES_FILE" \
   --workspace "$REPLAY_WORKSPACE" \
   --construction-language zh --progress plain
@@ -144,19 +145,18 @@ REPLAY_WORKSPACE/
      --workspace "$REPLAY_WORKSPACE" --construction-language zh --vector-stage final
    ```
 
-运行 `bash graphmem.sh build --help` 可查看构建参数。用 `--chunk-chars` 和 `--overlap-chars` 控制向量索引切片，默认每片 3000 个字符且不重叠。
+运行 `bash workmem.sh build --help` 可查看构建参数。用 `--chunk-chars` 和 `--overlap-chars` 控制向量索引切片，默认每片 3000 个字符且不重叠。
 
 ## 3. 入库后使用
 
 ### 在命令行提问
 
 ```bash
-bash graphmem.sh query --workspace "$REPLAY_WORKSPACE" \
-  --agent-path /absolute/path/to/ClaudeCode.js \
+bash workmem.sh query --workspace "$REPLAY_WORKSPACE" \
   --prompt-language zh --query '请结合历史记录整理当前进度、关键决策和待办。'
 ```
 
-`--prompt-language zh` 选择中文系统提示词，默认语言为英文。长任务用 `--query-file` 读取 UTF-8 文件。已建向量且设置 embedding 后，追加 `--enable-embedding`。输出 JSON 包含状态和 `run_dir`，成功时可在该目录查看 `answer.md` 与 `result.json`。每题使用独立的任务目录。只想使用已有索引时执行 `query`。需要串联构建和查询时使用 `bash graphmem.sh run`。
+`--prompt-language zh` 选择中文系统提示词，默认语言为英文。长任务用 `--query-file` 读取 UTF-8 文件。已建向量且设置 embedding 后，追加 `--enable-embedding`。输出 JSON 包含状态和 `run_dir`，成功时可在该目录查看 `answer.md` 与 `result.json`。每题使用独立的任务目录。只想使用已有索引时执行 `query`。需要串联构建和查询时使用 `bash workmem.sh run`。
 
 ### 把记忆接给其他 Agent
 
@@ -225,3 +225,7 @@ bash graphmem.sh query --workspace "$REPLAY_WORKSPACE" \
   url           = {https://arxiv.org/abs/2612.20547}
 }
 ```
+
+## 许可
+
+WorkMem 代码采用 [MIT 许可](LICENSE)。第三方依赖遵循各自的许可。

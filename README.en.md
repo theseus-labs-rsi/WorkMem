@@ -41,23 +41,24 @@ git clone https://github.com/RaymondTang2003/GraphMem.git WorkMem
 cd WorkMem
 python3.11 -m venv .venv
 .venv/bin/python -m pip install -e . 'mcp==2.2.0'
-bash graphmem.sh --help
+bash workmem.sh --help
 ```
 
 Use Python 3.11+. We verified input preparation and MCP retrieval with Python 3.13 and `mcp==2.2.0`. The server uses the 2.x `MCPServer` interface. The launcher uses `.venv/bin/python` unless you set `GRAPHMEM_PYTHON`. To check the data format without credentials, start with `prepare` below.
 
-**Full builds and built-in queries require an external runner.** This repository does not ship `ClaudeCode.js`. We recommend Node.js 22. Run `npm ci` at the repository root to install the Claude Agent SDK and verify that the runner can resolve it.
+**Full builds and queries** use the [included Agent runner](agent/run.mjs). Run `npm ci` at the repository root with Node.js 22. Weekly and monthly Replay and consolidation run helper scripts in the Claude Agent SDK sandbox. On Linux install `bubblewrap` and `socat` and check that the host permits sandboxing. Use an isolated environment and trusted workspaces.
 
 | Stage | Configuration |
 | --- | --- |
 | Node summaries | Set `ARK_API_KEY`, `ARK_OPENAI_BASE_URL`, and `ARK_GENERATION_MODEL`. Override the model with `ARK_NODE_SUMMARY_MODEL`. |
 | Daily and weekly Replay | `ARK_DAILY_REPLAY_MODEL` and `ARK_WEEKLY_REPLAY_MODEL` override the general generation model. Daily Replay accepts `GRAPH_CONTEXT_DAILY_AGENT_PATH`. |
 | Monthly Replay and consolidation | Override the general model with `ARK_MONTHLY_REPLAY_MODEL` and `ARK_MONTHLY_MERGE_MODEL` respectively. |
-| Built-in query | Set `ARK_API_KEY`, `ARK_ANTHROPIC_BASE_URL`, and `ARK_GENERATION_MODEL`. Supply the runner with `--agent-path`. |
+| Built-in query | Set `ARK_API_KEY`, `ARK_ANTHROPIC_BASE_URL`, and `ARK_GENERATION_MODEL`. Optionally override the runner with `--agent-path`. |
 | Optional vector search | Set `ARK_API_KEY`, `ARK_OPENAI_BASE_URL`, and `ARK_EMBEDDING_MODEL`. The adapter sends text to `embeddings/multimodal` and expects `data.embedding`. |
 
-Export deployment settings outside the repository using the [environment template](.env.example). Files are not auto-loaded. Replay agents, consolidation and queries share `GRAPH_CONTEXT_AGENT_PATH` and `ARK_ANTHROPIC_BASE_URL`. Leave optional overrides unset to inherit `ARK_GENERATION_MODEL`. For LongMemEval, set `WORKMEM_BENCHMARK_ROOT` or pass `--benchmark-root` and configure the judge model, endpoint and credentials separately.
+Export deployment settings outside the repository using the [environment template](.env.example). Files are not auto-loaded. Replay agents, consolidation and queries share `ARK_ANTHROPIC_BASE_URL`. Set `GRAPH_CONTEXT_AGENT_PATH` only to override the bundled runner. Leave optional overrides unset to inherit `ARK_GENERATION_MODEL`. For LongMemEval, set `WORKMEM_BENCHMARK_ROOT` or pass `--benchmark-root` and configure the judge model, endpoint and credentials separately.
 
+**Standalone invocation** Copy the [task template](agent/graph-context-task.example.json) outside this repository. Set the paths, endpoint and model, create a dedicated task directory and export `ARK_API_KEY`. Run `node agent/run.mjs "$TASK_FILE" -o "$REPORT_FILE"`. Each invocation handles one task.
 
 Use only endpoints authorized to process your data. Inject credentials privately. Keep inputs, workspaces, and query outputs in separate directories outside the checkout. Snapshots, logs, indexes, and answers can contain sensitive information.
 
@@ -103,10 +104,10 @@ PYTHONPATH="$PWD/src" .venv/bin/python -m graph_context_mem.build.pipeline prepa
 
 ### Full build
 
-Configure the external runner and models, point `NODES_FILE` and `EDGES_FILE` at a snapshot with enough history, and set `REPLAY_WORKSPACE` to a fresh directory.
+Configure the models, point `NODES_FILE` and `EDGES_FILE` at a snapshot with enough history, and set `REPLAY_WORKSPACE` to a fresh directory.
 
 ```bash
-bash graphmem.sh build \
+bash workmem.sh build \
   --nodes-file "$NODES_FILE" --edges-file "$EDGES_FILE" \
   --workspace "$REPLAY_WORKSPACE" \
   --construction-language en --progress plain
@@ -123,7 +124,7 @@ REPLAY_WORKSPACE/
   .pipeline/                       Snapshots, checkpoints, diagnostics, optional vectors
 ```
 
-Run `bash graphmem.sh build --help` for options. Use the pipeline module's `--help` for individual stages. Pass `--enable-vectors` to `build` to index during construction. To backfill an English workspace, run the following command.
+Run `bash workmem.sh build --help` for options. Use the pipeline module's `--help` for individual stages. Pass `--enable-vectors` to `build` to index during construction. To backfill an English workspace, run the following command.
 
 ```bash
 PYTHONPATH="$PWD/src" .venv/bin/python -m graph_context_mem.build.pipeline index-vectors \
@@ -137,16 +138,15 @@ Use `--chunk-chars` and `--overlap-chars` to tune vector indexing. Chunks defaul
 ### Built-in agent
 
 ```bash
-bash graphmem.sh query --workspace "$REPLAY_WORKSPACE" \
-  --agent-path /absolute/path/to/ClaudeCode.js \
+bash workmem.sh query --workspace "$REPLAY_WORKSPACE" \
   --query 'Summarize the current progress, key decisions, and remaining tasks.'
 ```
 
-The agent prompt defaults to English. Use `--prompt-language zh` for Chinese instructions. Use `--query-file` for longer tasks and `--enable-embedding` for a workspace with a vector index and configured embeddings. The CLI returns a status and `run_dir`. Successful runs include `answer.md` and `result.json`. Use `bash graphmem.sh run` to build and query in one command.
+The agent prompt defaults to English. Use `--prompt-language zh` for Chinese instructions. Use `--query-file` for longer tasks and `--enable-embedding` for a workspace with a vector index and configured embeddings. The CLI returns a status and `run_dir`. Successful runs include `answer.md` and `result.json`. Use `bash workmem.sh run` to build and query in one command.
 
 ### Connect an MCP client
 
-For an existing Replay workspace, clients can use the read-only stdio MCP server directly. Browsing, keyword search, and original reads require neither a model nor an external runner. Replace the paths in the [configuration template](.mcp.example.json) with absolute paths on your machine. Git ignores the local `.mcp.json`.
+For an existing Replay workspace, clients can use the read-only stdio MCP server directly. Browsing, keyword search, and original reads require neither a model nor the Agent runner. Replace the paths in the [configuration template](.mcp.example.json) with absolute paths on your machine. Git ignores the local `.mcp.json`.
 
 ```json
 {
@@ -202,3 +202,7 @@ If you use WorkMem in your research, please cite the [paper](https://arxiv.org/a
   url           = {https://arxiv.org/abs/2612.20547}
 }
 ```
+
+## License
+
+WorkMem code is distributed under the [MIT License](LICENSE). Third-party dependencies retain their own terms.

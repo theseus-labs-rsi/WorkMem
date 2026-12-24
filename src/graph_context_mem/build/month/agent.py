@@ -1,5 +1,5 @@
-"""Existing ClaudeCode.js tasks boundary; no embedded credentials or SDK stubs."""
-from graph_context_mem.common.runtime import required, resolve_agent_path
+"""WorkMem single-task runner for monthly replay and consolidation."""
+from graph_context_mem.common.runtime import required, resolve_agent_path, runner_environment
 import os
 import math
 import re
@@ -130,7 +130,7 @@ class ClaudeCodeMonthlyAgent:
             with (private / f'stdout{suffix}.log').open('a', encoding='utf-8') as stdout, \
                     (private / f'stderr{suffix}.log').open('a', encoding='utf-8') as stderr:
                 process = subprocess.run([self.node_executable, self.agent_path, str(config_path),
-                    '-o', str(report_path)], cwd=str(workspace), env=self.env, stdout=stdout,
+                    '-o', str(report_path)], cwd=str(workspace), env=runner_environment(self.env), stdout=stdout,
                     stderr=stderr, text=True, timeout=timeout if remaining_timeout is not None else timeout + 60, check=False)
         finally:
             secrets = [key, getattr(self.generation_config, 'api_key', '')]

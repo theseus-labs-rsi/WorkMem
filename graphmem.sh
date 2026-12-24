@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 graphmem_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 graphmem_python="${GRAPHMEM_PYTHON:-${graphmem_root}/.venv/bin/python}"

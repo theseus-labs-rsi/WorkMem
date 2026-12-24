@@ -10,8 +10,8 @@ import sys
 
 
 def _query_parser(command):
-    parser=argparse.ArgumentParser(prog=f'graphmem.sh {command}',
-        description='Run ClaudeCode against a selected Replay workspace. run also accepts workspace build options.')
+    parser=argparse.ArgumentParser(prog=f'workmem.sh {command}',
+        description='Run WorkMem against a selected Replay workspace. run also accepts workspace build options.')
     parser.add_argument('--workspace',type=Path,required=True)
     group=parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--query')
@@ -29,7 +29,7 @@ def _query_parser(command):
 def main(argv=None, *, build_runner=None, query_runner=None):
     args=list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in {'-h','--help'}:
-        print('Usage: graphmem.sh {build|query|run} [options]\n'
+        print('Usage: workmem.sh {build|query|run} [options]\n'
               '  build: existing node → day → week → month → final pipeline\n'
               '  query: --workspace PATH --query TEXT (or --query-file PATH)\n'
               '  run:   build options plus --query TEXT; query only after a successful build\n'
@@ -49,7 +49,7 @@ def main(argv=None, *, build_runner=None, query_runner=None):
         options,remaining=parser.parse_known_args(args)
         build_args=['build','--workspace',str(options.workspace),*remaining]
         from graph_context_mem.build.pipeline import _commands
-        validator=argparse.ArgumentParser(prog='graphmem.sh run (build options)')
+        validator=argparse.ArgumentParser(prog='workmem.sh run (build options)')
         _commands(validator.add_subparsers(dest='workspace_command',required=True))
         validator.parse_args(build_args)
     try:

@@ -18,7 +18,7 @@ def _unsafe(path, workspace):
 def save_native_trace_index(workspace, *, suffix='', process_state):
     """Index SDK-owned append-only JSONL; never rewrite or parse source messages.
 
-    ClaudeCode.js sets HOME to the task cwd. The SDK already persists session
+    The WorkMem runner sets HOME to the task cwd. The SDK already persists session
     messages there while running, including assistant tool inputs and user tool
     results that the wrapper's in-memory normalizer may not recognize.
     """

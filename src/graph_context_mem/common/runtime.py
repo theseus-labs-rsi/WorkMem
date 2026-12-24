@@ -14,4 +14,23 @@ def resolve_agent_path(path=None, env=None, *, daily=False):
     env = os.environ if env is None else env
     if not path and daily:
         path = env.get('GRAPH_CONTEXT_DAILY_AGENT_PATH', '').strip()
-    return Path(path or required('GRAPH_CONTEXT_AGENT_PATH', env)).expanduser().resolve()
+    from graph_context_mem.common.paths import PROJECT_ROOT
+    runner = path or env.get('GRAPH_CONTEXT_AGENT_PATH', '').strip() or PROJECT_ROOT / 'agent' / 'run.mjs'
+    return Path(runner).expanduser().resolve()
+
+
+def runner_environment(env, *, query=False):
+    """Do not forward unrelated service credentials to Node or its children."""
+    keys = {
+        'PATH', 'LANG', 'LC_ALL', 'TZ', 'TMP', 'TEMP', 'TMPDIR', 'SSL_CERT_FILE',
+        'NODE_EXTRA_CA_CERTS', 'ARK_API_KEY', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS',
+        'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+        'ANTHROPIC_DEFAULT_SONNET_MODEL', 'PYTHONDONTWRITEBYTECODE',
+    }
+    if query:
+        keys.update({
+            'MAX_MCP_OUTPUT_TOKENS', 'GRAPH_CONTEXT_VECTOR_INDEX', 'GRAPH_CONTEXT_FINAL_STORE',
+            'GRAPH_CONTEXT_TOOL_MAX_BYTES', 'ARK_OPENAI_BASE_URL', 'ARK_EMBEDDING_MODEL',
+            'ARK_EMBEDDING_MAX_INPUT_CHARS', 'ARK_GENERATION_MAX_INPUT_CHARS',
+        })
+    return {k: v for k, v in env.items() if k in keys}

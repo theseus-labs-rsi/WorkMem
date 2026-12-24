@@ -5,7 +5,7 @@ existing Agent SDK owns tool permissions, conversation state and compaction.
 """
 from __future__ import annotations
 
-from graph_context_mem.common.runtime import resolve_agent_path
+from graph_context_mem.common.runtime import resolve_agent_path, runner_environment
 import hashlib
 import json
 import math
@@ -298,7 +298,7 @@ class ClaudeCodeDailyReplayAgent:
         stdout = stderr = ''
         try:
             completed = subprocess.run([self.node_executable, self.agent_path, str(config_path),
-                '-o', str(report_path)], cwd=str(workspace), env=env, timeout=timeout,
+                '-o', str(report_path)], cwd=str(workspace), env=runner_environment(env), timeout=timeout,
                 capture_output=True, text=True, encoding='utf-8', errors='replace', check=False)
             stdout, stderr = completed.stdout or '', completed.stderr or ''
             if completed.returncode != 0:

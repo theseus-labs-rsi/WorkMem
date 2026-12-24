@@ -1,7 +1,7 @@
 """ClaudeCode consumption of a readonly Replay snapshot with private run receipts."""
 from __future__ import annotations
 
-from graph_context_mem.common.runtime import required, resolve_agent_path
+from graph_context_mem.common.runtime import required, resolve_agent_path, runner_environment
 from datetime import datetime, timezone
 import json
 import hashlib
@@ -161,7 +161,7 @@ def _execute_attempt(run,task,attempt,environment,key,remaining,runner):
     command=[shutil.which('node',path=environment.get('PATH')) or 'node',runtime,str(config_path),'-o',str(report_path)]
     with (private/f'stdout{suffix}.log').open('w',encoding='utf8') as stdout,(private/f'stderr{suffix}.log').open('w',encoding='utf8') as stderr:
         os.chmod(stdout.name,0o600);os.chmod(stderr.name,0o600)
-        process=runner(command,cwd=run,env=environment,stdout=stdout,stderr=stderr,
+        process=runner(command,cwd=run,env=runner_environment(environment, query=True),stdout=stdout,stderr=stderr,
             timeout=None if remaining is None else remaining+60)
     report=json.loads(report_path.read_text(encoding='utf8'))
     tasks=report.get('tasks') or report.get('results')

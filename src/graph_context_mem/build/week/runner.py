@@ -1,7 +1,7 @@
 """Independent weekly filesystem exploration, without legacy construction imports."""
 from __future__ import annotations
 
-from graph_context_mem.common.runtime import required, resolve_agent_path
+from graph_context_mem.common.runtime import required, resolve_agent_path, runner_environment
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -374,7 +374,7 @@ class ClaudeCodeWeeklyAgent:
             with (private / f'stdout{suffix}.log').open('a', encoding='utf-8') as stdout, \
                     (private / f'stderr{suffix}.log').open('a', encoding='utf-8') as stderr:
                 process = subprocess.run([self.node_executable, self.agent_path, str(config_path),
-                    '-o', str(report_path)], cwd=str(workspace), env=self.env,
+                    '-o', str(report_path)], cwd=str(workspace), env=runner_environment(self.env),
                     stdout=stdout, stderr=stderr, text=True,
                     timeout=timeout if remaining_timeout is not None else timeout + 60, check=False)
                 process_state = 'exited'
